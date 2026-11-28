@@ -8,7 +8,7 @@
 import { metaGet, metaSet } from './dbguard.js';
 import { storyAlias, resolveAlias } from './events.js';
 import { originOf, countedAs } from './origin.js';
-import { deskConfig, deskCost, nextSlot, realWho, matchWritten } from './desk.js';
+import { deskConfig, deskCost, nextSlot, realWho, matchWritten, deskMood } from './desk.js';
 
 const H = 3_600_000;
 export const STATES = ['new', 'follow', 'write', 'drafted', 'published', 'skip'];
@@ -302,6 +302,14 @@ export async function boardState(env, { now = Date.now() } = {}) {
     out.meeting = { id: meeting.id, ts: meeting.ts, slot: meeting.slot, n: meeting.n };
     out.mood = safeJson(meeting.mood, null);
   }
+  // 多空情绪用现在的消息现算（最近 24 小时，就是上面已经读出来的这批，不多读数据库），不再停在上一场选题会那一刻；
+  // “比上一场更偏多 / 更偏空”仍然是和上一场选题会比。还没成题的吸睛消息那份名单照旧用选题会的
+  try {
+    const live = deskMood(rows.filter((r) => r.ts > now - 24 * H), out.mood);
+    live.loose = out.mood?.loose;
+    live.h = 24;
+    out.mood = live;
+  } catch {}
   let wr = [];
   try {
     wr = (await env.DB.prepare('SELECT id, ts, title, run_id, rank, ids, stories, off, note FROM desk_written WHERE gone = 0 AND ts > ? ORDER BY id DESC LIMIT 40').bind(now - 21 * 24 * H).all()).results;

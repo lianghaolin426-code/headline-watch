@@ -160,7 +160,8 @@ export async function fetchFullText(item, { fetcher = fetch, now = Date.now() } 
 
 export const FT_TABLE = 'CREATE TABLE IF NOT EXISTS fulltext (id TEXT PRIMARY KEY, source TEXT, ts INTEGER NOT NULL, ok INTEGER NOT NULL, len INTEGER, via TEXT, err TEXT, text TEXT)';
 // 实测（2026-11-26）能合规读到正文的来源。富途（浏览器验证）、WSJ（robots 不允许）、Nasdaq（403）、各家快讯和 Bluesky 帖子不在里面
-const FT_DEFAULT = '华尔街见闻文章,格隆汇文章,CNBC,BBC Business,PR Newswire,Federal Reserve,Investing.com,investingLive,Argaam,Arab News';
+// Arab News 不在名单里：它对 Cloudflare 的服务器一律返回 403（连消息列表都不给），不绕过，也就不再每天去试（2026-11-28）
+const FT_DEFAULT = '华尔街见闻文章,格隆汇文章,CNBC,BBC Business,PR Newswire,Federal Reserve,Investing.com,investingLive,Argaam';
 
 export function fullTextConfig(env) {
   return {

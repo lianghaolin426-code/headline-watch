@@ -754,7 +754,12 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     // 从来没成功过的源（新加的）不降频，免得一次偶然失败就要等 10 分钟
     return !!(st?.last_error && st.last_ok && now - st.last_ok > 30 * 60_000);
   };
-  const sources = inputs ? inputs.map((x) => x.src) : cfg.sources.filter((src) => (!src.every || minute % src.every === 0) && (!failing(src) || minute % 10 === 0));
+  // 已经连续失败一天以上的（对方明确不让读）：再降到每小时试一次，别一直去敲人家的门
+  const dead = (src) => {
+    const st = stateOf.get(sourceKey(src));
+    return !!(st?.last_error && st.last_ok && now - st.last_ok > 24 * 3_600_000);
+  };
+  const sources = inputs ? inputs.map((x) => x.src) : cfg.sources.filter((src) => (!src.every || minute % src.every === 0) && (!failing(src) || minute % (dead(src) ? 60 : 10) === 0));
   // source_state 的写入攒成一批（以前每个源单独写一次，每分钟二十多次写入，一天 3 万多行，占免费写入额度的三成）
   const stateWrites = [];
   const QUIET_MS = 10 * 60_000; // 源没有变化时，最多隔这么久才写一次状态（看板上“最后成功”的时间最多晚 10 分钟）

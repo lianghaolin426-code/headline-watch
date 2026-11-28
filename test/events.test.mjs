@@ -75,13 +75,13 @@ test('attachFullText reads listed sources once, stores them, skips unlisted ones
   const srcs = () => [
     { n: 1, id: 'x1', source: 'CNBC', url: 'https://cnbc.example/a', k: 'h', body: '', score: 8 },
     { n: 2, id: 'x2', source: 'Nasdaq', url: 'https://nasdaq.example/a', k: 'h', body: '', score: 9 },
-    { n: 3, id: 'x3', source: 'Arab News', url: 'https://arab.example/bad', k: 's', body: 'short', score: 7 },
+    { n: 3, id: 'x3', source: 'Argaam', url: 'https://arab.example/bad', k: 's', body: 'short', score: 7 },
     { n: 4, id: 'x4', source: 'BBC Business', url: 'https://bbc.example/a', k: 'f', body: 'already full', score: 7 },
   ];
   const env = { DB };
   const a = srcs();
   const r = await attachFullText(env, a, { fetcher, now: NOW });
-  assert.deepEqual([r.got, r.fetched, r.failed], [1, 2, [{ source: 'Arab News', error: 'refused' }]]);
+  assert.deepEqual([r.got, r.fetched, r.failed], [1, 2, [{ source: 'Argaam', error: 'refused' }]]);
   assert.equal(a[0].k, 'f');
   assert.ok(a[0].full && a[0].body.startsWith('The company said'));
   assert.equal(a[1].k, 'h'); // Nasdaq 不在名单里
