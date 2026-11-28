@@ -684,6 +684,12 @@ async function fetchSource(src, env = {}) {
     if (src.name && src.type === 'telegram') items.forEach((i) => (i.source = src.name));
     // 有的源把当地时间当成 UTC 写（如 Argaam 的利雅得时间 UTC+3）：配置 "tzHours": 3 修正
     if (src.tzHours) items.forEach((i) => (i.ts -= src.tzHours * 3_600_000));
+    // 从 Google 新闻的公开订阅里读某一家的标题（那一家不让 Cloudflare 直接读时用，如 Arab News）：
+    // 标题末尾的“ - 媒体名”去掉；它的摘要只是把标题再写一遍，不要。只有标题和链接，没有正文
+    if (src.gnews) items.forEach((i) => {
+      i.title = i.title.replace(/\s+[-–|]\s+[^-–|]{2,40}$/, '').trim() || i.title;
+      i.body = '';
+    });
     // 发布时间不可能晚于现在：未来时间一律按抓取时间算，免得一直顶在最上面
     const now = Date.now();
     items.forEach((i) => (i.ts = Math.min(i.ts, now)));
