@@ -48,7 +48,7 @@ SOURCES = '''
   {"type": "cnjson", "format": "futu", "name": "富途", "focus": true, "onlyNew": true, "honestUa": true, "every": 2, "url": "https://news.futunn.com/news-site-api/main/get-flash-list?pageSize=50"},
   {"type": "cnjson", "format": "gelonghui", "name": "格隆汇", "focus": true, "url": "https://www.gelonghui.com/api/live-channels/all/lives/v4?category=all&limit=30"},
   {"type": "rss", "name": "Argaam", "tzHours": 3, "url": "https://www.argaam.com/en/rss/ho-main-news?sectionid=1524"},
-  {"type": "rss", "name": "Arab News", "gnews": true, "honestUa": true, "every": 15, "url": "https://news.google.com/rss/search?q=site:arabnews.com+inurl:business-economy+when:1d&hl=en-SA&gl=SA&ceid=SA:en"}
+  {"type": "rss", "name": "Arab News", "gnews": true, "honestUa": true, "every": 15, "focus": "oil|crude|opec|aramco|tadawul|tasi|\\bpif\\b|sabic|maaden|\\bstc\\b|neom|bank|econom|invest|market|stock|share|\\bipo\\b|profit|revenue|earnings|inflation|\\bgdp\\b|bond|sukuk|trade|tariff|energy|\\bgas\\b|fund|billion|\\bbn\\b|\\$|sector|riyal|budget|merger|acqui|export|mining|listing|dividend", "url": "https://news.google.com/rss/search?q=site:arabnews.com+when:1d&hl=en-SA&gl=SA&ceid=SA:en"}
 ]
 '''
 
