@@ -87,6 +87,11 @@ test('eventCard counts relays once, finds split views; weigh explains the rankin
   assert.equal(c.outlets, 2); // 彭博（含两家转述）+ CNBC
   assert.deepEqual(c.relay, ['Bloomberg']);
   assert.deepEqual(c.split, [1, 1]);
+  assert.deepEqual(c.vw, [1, 1, 0]); // 一多一空：出标签，不标“相反”
+  const bad = its.slice(0, 3).map((i) => ({ ...i, dir: -1 }));
+  const buy = [its[3], { ...its[4], dir: 1 }];
+  assert.deepEqual(eventCard('S', bad.concat(buy), its.map((i) => i.ts), NOW).vw, [2, 0, -1]); // 消息偏坏，机构偏多
+  assert.equal(eventCard('S', bad.concat(buy[0]), its.map((i) => i.ts), NOW).vw, undefined); // 只有 1 条观点不出标签
   assert.deepEqual(c.tickers, ['NVDA']);
   assert.equal(c.market, 'US');
   assert.equal(c.latest[0].id, 'e');
