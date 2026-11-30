@@ -11,6 +11,7 @@ const USD_OUT = 0.5;
 export const claudeUsd = (input, output) => Math.round(((input * USD_IN + output * USD_OUT) / 1e6) * 1e6) / 1e6;
 // 选题会和专题档案用更强的模型（调用时用 model 参数指定）。每百万 token 的官方价格：[输入, 输出]
 const PRICES = { 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] };
+const SEARCH_USD = 0.01;
 
 // 密钥失效、欠费这类短时间内不会自己好的错误：先停用一段时间，免得每分钟白跑一趟。
 // （同一个 Worker 实例内有效；实例重启后会再试一次，代价只是一次失败的请求。）
@@ -32,12 +33,12 @@ export function claudeReset() {
  * 发一次请求，返回 { text, usage: { input, output } }；失败、被拒答或被截断时返回 null。
  * @param kind 'score' | 'translate' | 'brief'，只用来分开记用量
  */
-export async function claudeText(env, { system, user, maxTokens, kind = 'score', effort = 'low', think = false, timeout = 20_000, model = null }) {
+export async function claudeText(env, { system, user, maxTokens, kind = 'score', effort = 'low', think = false, timeout = 20_000, model = null, tools = null }) {
   if (!claudeUp(env)) return null;
   try {
     // CLAUDE_CLIENT 只在测试里注入假的客户端
     const client = env.CLAUDE_CLIENT || new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout });
-    const res = await client.messages.create({
+    const req = {
       model: model || env.CLAUDE_MODEL || CLAUDE_MODEL,
       max_tokens: maxTokens,
       // 打分和翻译都是短平快的活：不要思考过程，省钱也省时间
@@ -48,25 +49,50 @@ export async function claudeText(env, { system, user, maxTokens, kind = 'score',
       // 固定的提示词做缓存：每分钟都在调，命中缓存的部分只收一成的钱（提示词太短不够缓存时自动忽略，没有副作用）
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: user }],
-    });
-    // 记账用的输入 token 按价格折算：读缓存算一成，写缓存算 1.25 倍，这样 花费 = 输入 x 单价 仍然成立
-    const u = res?.usage || {};
-    const cacheRead = Number(u.cache_read_input_tokens) || 0;
-    const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
-    const usage = { input: Math.round((Number(u.input_tokens) || 0) + cacheRead * 0.1 + cacheWrite * 1.25), output: Number(u.output_tokens) || 0, cacheRead };
+    };
+    // tools：目前只给复核用的联网搜索（Anthropic 服务器端执行，不用我们自己跑循环）
+    if (tools) req.tools = tools;
+    // 服务器端工具跑久了会以 pause_turn 暂停：把已有内容原样送回去让它接着做，最多接 3 次
+    const blocks = [];
+    let res = null;
+    let searches = 0;
+    const usage = { input: 0, output: 0, cacheRead: 0 };
+    for (let round = 0; round < 4; round++) {
+      res = await client.messages.create(req);
+      const u = res?.usage || {};
+      // 记账用的输入 token 按价格折算：读缓存算一成，写缓存算 1.25 倍，这样 花费 = 输入 x 单价 仍然成立
+      const cacheRead = Number(u.cache_read_input_tokens) || 0;
+      const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
+      usage.input += Math.round((Number(u.input_tokens) || 0) + cacheRead * 0.1 + cacheWrite * 1.25);
+      usage.output += Number(u.output_tokens) || 0;
+      usage.cacheRead += cacheRead;
+      searches += Number(u.server_tool_use?.web_search_requests) || 0;
+      blocks.push(...(res.content || []));
+      if (res.stop_reason !== 'pause_turn') break;
+      req.messages = [req.messages[0], { role: 'assistant', content: blocks.slice() }];
+    }
     // 更贵的模型：记账时把 token 数按价格折成“相当于多少 Haiku token”，这样用量表里 花费 = token x Haiku 单价 对所有模型都成立
     const pr = model && PRICES[model];
     if (pr) {
       usage.input = Math.round((usage.input * pr[0]) / USD_IN);
       usage.output = Math.round((usage.output * pr[1]) / USD_OUT);
     }
+    // 联网搜索另收钱：每次 0.01 美元（官方价每千次 10 美元），同样折成 Haiku 输入 token 记进用量
+    if (searches) usage.input += Math.round((searches * SEARCH_USD) / USD_IN * 1e6);
+    usage.searches = searches;
     await recordUsage(env, kind, usage);
-    if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') {
+    if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens' || res.stop_reason === 'pause_turn') {
       lastError = `stopped: ${res.stop_reason} (${kind}, ${usage.output} output tokens)`;
       console.warn('claude stopped early', res.stop_reason);
       return null;
     }
-    const text = (res.content || [])
+    // 用了搜索时，搜索过程中夹着的“我去查一下”之类的话不要：只取最后一次搜索结果之后的文字
+    let from = 0;
+    blocks.forEach((b, i) => {
+      if (/tool_result$|^server_tool_use$/.test(b.type || '')) from = i + 1;
+    });
+    const text = blocks
+      .slice(from)
       .filter((b) => b.type === 'text')
       .map((b) => b.text)
       .join('');

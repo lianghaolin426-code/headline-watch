@@ -14,7 +14,7 @@ import { renderPage, BUILD } from './page.js';
 import { iconName, iconResponse, faviconSvg, ICON_VERSION, LOGO_STYLES, DEFAULT_LOGO } from './icons.js';
 import { translatePending } from './translate.js';
 import { runBriefs, listBriefs, isBig } from './brief.js';
-import { deskCron, deskState, deskPick, runDesk, writeDossier, deskConfig, deskPack, writeDraft, deskWritten, deskQuotes, deskPublic, deskSource, deskPaste, readPlan } from './desk.js';
+import { deskCron, deskState, deskPick, runDesk, writeDossier, deskConfig, deskPack, writeDraft, deskWritten, deskQuotes, deskPublic, deskSource, deskPaste, readPlan, reviewDraft } from './desk.js';
 import { fetchFullText, fullTextSelfTest } from './fulltext.js';
 import { mergeStories, mergeConfig, storyAlias, resolveAlias } from './events.js';
 import { boardState, boardPublic, eventDetail, evAct } from './board.js';
@@ -1395,6 +1395,7 @@ const app = {
       case '/api/desk/run':
       case '/api/desk/pick':
       case '/api/desk/draft':
+      case '/api/desk/review':
       case '/api/desk/source':
       case '/api/desk/written':
       case '/api/desk/paste':
@@ -1411,6 +1412,7 @@ const app = {
         let r;
         if (url.pathname === '/api/desk/pick') r = await deskPick(env, { run: b.run, rank: b.rank, verdict: b.verdict, note: b.note, now });
         else if (url.pathname === '/api/desk/draft') r = await writeDraft(env, { run: b.run, rank: b.rank, alt: !!b.alt, now });
+        else if (url.pathname === '/api/desk/review') r = await reviewDraft(env, { run: b.run, rank: b.rank, now });
         else if (url.pathname === '/api/desk/source') r = await deskSource(env, { name: b.name, note: b.note, id: b.id, undo: !!b.undo, now });
         else if (url.pathname === '/api/desk/written') r = await deskWritten(env, { run: b.run, rank: b.rank, title: b.title, note: b.note, id: b.id, undo: !!b.undo, now });
         else if (url.pathname === '/api/desk/paste') r = await deskPaste(env, { run: b.run, rank: b.rank, paste: b.paste && typeof b.paste === 'object' ? b.paste : null, drop: b.drop ?? null, now });
