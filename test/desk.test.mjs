@@ -129,7 +129,7 @@ test('desk: topic status, written match, mood, draft parsing and quotes', async 
   assert.equal(mood.vlean, null);
   assert.equal(mood.bears[0].who, 'Goldman Sachs|高盛');
   const d = parseDraft('## FORMAT\nFive numbers\n## HEADLINES\n**One two three four**\n2. Two\n- Three\nFour\nFive\nSix\n## SUMMARY\nSum.\n## ARTICLE\n## What happened\n' + 'word '.repeat(100) + '\n## Next\nmore\n## CARDS\n[{"type":"numbers","title":"T","items":[{"n":"7%","label":"a"},{"n":"3","label":"b"}]},{"type":"nope"}]\n## CHECK\n- 核对一');
-  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five']);
+  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five', 'Six']);
   assert.match(d.body, /^## What happened/);
   assert.match(d.body, /more$/);
   assert.equal(d.cards.length, 1);
@@ -266,4 +266,41 @@ test('deskCron does nothing when DESK_AUTO is "false"; deskPublic hides cost', a
   const env = { DESK_AUTO: 'false', DB: { prepare() { throw new Error('must not touch the database'); } } };
   assert.equal(await deskCron(env, { now: Date.UTC(2026, 10, 25, 6, 35) }), null);
   assert.equal(deskPublic({ run: null, picks: {}, cost: { today: 1 } }).cost, undefined);
+});
+
+test('review: web-search turn resumes after pause_turn, bills searches, keeps only the final answer; REVIEW LOG is its own section', async () => {
+  const { claudeText } = await import('../src/claude.js');
+  const { parseDraft } = await import('../src/desk.js');
+  claudeReset();
+  const reqs = [];
+  const recorded = [];
+  const DB = { prepare: (sql) => ({ bind: (...a) => ({ run: async () => (recorded.push(a), {}) }) }) };
+  const answer = '## FORMAT\nx\n## HEADLINES\nA one\nB two\nC three\n## SUMMARY\ns\n## ARTICLE\n' + 'Body text. '.repeat(50) + '\n## Sub\nmore\n## CARDS\n[]\n## CHECK\n- 【未能核实】甲\n- 【已核实】乙\n## REVIEW LOG\n1. changed x https://example.com/a';
+  const replies = [
+    { stop_reason: 'pause_turn', usage: { input_tokens: 1000, output_tokens: 100, server_tool_use: { web_search_requests: 2 } }, content: [{ type: 'text', text: 'Let me check.' }, { type: 'server_tool_use', id: 's1' }, { type: 'web_search_tool_result', tool_use_id: 's1', content: [] }] },
+    { stop_reason: 'end_turn', usage: { input_tokens: 2000, output_tokens: 500, server_tool_use: { web_search_requests: 1 } }, content: [{ type: 'server_tool_use', id: 's2' }, { type: 'web_search_tool_result', tool_use_id: 's2', content: [] }, { type: 'text', text: answer.slice(0, 40) }, { type: 'text', text: answer.slice(40) }] },
+  ];
+  const env = { DB, CLAUDE_CLIENT: { messages: { create: async (req) => (reqs.push(JSON.parse(JSON.stringify(req))), replies[reqs.length - 1]) } } };
+  const res = await claudeText(env, { system: 's', user: 'u', maxTokens: 100, kind: 'review', model: 'claude-opus-5-5', tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }] });
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[0].tools[0].max_uses, 5);
+  assert.equal(reqs[1].messages.length, 2); // 原样送回已有内容，不加 "continue"
+  assert.equal(reqs[1].messages[1].role, 'assistant');
+  assert.equal(res.text, answer);
+  assert.equal(res.usage.searches, 3);
+  // 3000 输入 x 4 美元 + 600 输出 x 20 美元 + 3 次搜索 x 0.01 美元 = 0.012 + 0.012 + 0.03
+  const usd = (res.usage.input * 0.1 + res.usage.output * 0.5) / 1e6;
+  assert.ok(Math.abs(usd - 0.054) < 1e-6, String(usd));
+  const out = parseDraft(res.text, 12);
+  assert.deepEqual(out.checks, ['【未能核实】甲', '【已核实】乙']);
+  assert.match(out.log, /^1\. changed x/);
+  assert.match(out.body, /## Sub/);
+});
+
+test('parseDraft: headlines come in A-D groups and are stored with their group tag', async () => {
+  const { parseDraft } = await import('../src/desk.js');
+  const t = '## FORMAT\nx\n## HEADLINES\n### A\n$18 Billion: one\n- two\n### B\nthree\n### C\nfour\n### D\nfive + six\n## SUMMARY\ns\n## ARTICLE\n' + 'Body. '.repeat(90) + '\n## CARDS\n[]\n## CHECK\n- a';
+  const out = parseDraft(t);
+  assert.deepEqual(out.heads, ['[A] $18 Billion: one', '[A] two', '[B] three', '[C] four', '[D] five + six']);
+  assert.deepEqual(parseDraft(t.replace(/### [A-D]\n/g, '')).heads, ['$18 Billion: one', 'two', 'three', 'four', 'five + six']);
 });

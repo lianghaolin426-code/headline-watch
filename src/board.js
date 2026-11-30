@@ -424,6 +424,14 @@ export async function boardState(env, { now = Date.now() } = {}) {
       }
       const dr = (await env.DB.prepare(`SELECT rank, format, heads, summary, body, cards, checks, updated, writes FROM desk_drafts WHERE run_id = 0 AND rank IN (${q})`).bind(...part).all()).results;
       for (const d of dr) out.drafts[d.rank] = { format: d.format, heads: safeJson(d.heads, []), summary: d.summary, body: d.body, cards: safeJson(d.cards, []), checks: safeJson(d.checks, []), updated: d.updated, writes: d.writes };
+      // 复核状态：ok = 这一版已复核；err = 复核失败的原因；log = 复核记录（改了什么、查了什么）
+      try {
+        const rv = (await env.DB.prepare(`SELECT rank, for_ts, ts, ok, log, searches, usd, err FROM desk_reviews WHERE run_id = 0 AND rank IN (${q})`).bind(...part).all()).results;
+        for (const x of rv) {
+          const f = out.drafts[x.rank];
+          if (f) f.rv = { ok: !!x.ok && x.for_ts === f.updated, ts: x.ts, log: x.ok ? x.log : null, n: x.searches, usd: x.usd, err: x.ok ? null : x.err || null };
+        }
+      } catch {}
     }
   } catch {}
   try {

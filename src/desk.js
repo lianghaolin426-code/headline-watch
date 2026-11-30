@@ -26,6 +26,8 @@ export const DESK_TABLES = [
   'CREATE TABLE IF NOT EXISTS desk_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, name TEXT, note TEXT, gone INTEGER NOT NULL DEFAULT 0)',
   // 英文稿：标题、摘要、正文、形式卡片、发稿前要核对的地方
   'CREATE TABLE IF NOT EXISTS desk_drafts (run_id INTEGER NOT NULL, rank INTEGER NOT NULL, format TEXT, heads TEXT, summary TEXT, body TEXT, cards TEXT, checks TEXT, created INTEGER, updated INTEGER, writes INTEGER NOT NULL DEFAULT 0, usd REAL, PRIMARY KEY (run_id, rank))',
+  // 英文稿的复核：另一个独立的模型联网查证、改错、写检查清单。for_ts = 复核的是哪一版稿（desk_drafts.updated）
+  'CREATE TABLE IF NOT EXISTS desk_reviews (run_id INTEGER NOT NULL, rank INTEGER NOT NULL, for_ts INTEGER, ts INTEGER, ok INTEGER NOT NULL DEFAULT 0, log TEXT, before TEXT, searches INTEGER, usd REAL, err TEXT, PRIMARY KEY (run_id, rank))',
 ];
 
 export function deskConfig(env) {
@@ -39,8 +41,13 @@ export function deskConfig(env) {
     minPick: Number(env.DESK_PICK_MIN || 6), // 选题分多少以上的（观点、深度分析）也进选题会，哪怕突发分很低
     maxTopics: Number(env.DESK_MAX_TOPICS || 8),
     maxItems: Number(env.DESK_MAX_ITEMS || 220), // 一次最多给模型看多少条
-    dailyUsd: Number(env.DESK_DAILY_USD || 0.5), // 选题会 + 档案 + 英文稿每天最多花多少美元
+    dailyUsd: Number(env.DESK_DAILY_USD || 0.5), // 选题会 + 深读每天最多花多少美元（写稿另算，见 draftDailyUsd）
     draftModel: env.DESK_DRAFT_MODEL || env.DESK_MODEL || 'claude-sonnet-5-5',
+    // 写稿 + 复核单独记账：每天最多花多少美元（不和选题会、深读抢 DESK_DAILY_USD）
+    draftDailyUsd: Number(env.DESK_DRAFT_DAILY_USD || 2),
+    review: env.DESK_REVIEW !== 'false', // 写完稿自动复核；"false" 关掉
+    reviewModel: env.DESK_REVIEW_MODEL || 'claude-opus-5-5',
+    reviewSearches: Number(env.DESK_REVIEW_SEARCHES || 5), // 复核每篇最多联网搜几次
     draftMin: Number(env.DESK_DRAFT_MIN || 5), // 同一篇稿至少隔多少分钟才重写
     closeSlot: env.DESK_CLOSE_SLOT === 'true', // 美股收盘后再开一场（位置留好，默认不开）
     manualMin: Number(env.DESK_MANUAL_MIN || 30), // 手动“现在开一次”至少隔多少分钟
@@ -278,9 +285,9 @@ export function parseDesk(text, list, max = 8) {
 
 /* ---------- 花费和状态 ---------- */
 
-async function spentToday(env, now) {
+async function spentToday(env, now, kinds = ['desk', 'dossier']) {
   try {
-    const rows = (await env.DB.prepare("SELECT input_tokens, output_tokens FROM claude_usage WHERE day = ? AND kind IN ('desk', 'dossier', 'draft')").bind(new Date(now).toISOString().slice(0, 10)).all()).results;
+    const rows = (await env.DB.prepare(`SELECT input_tokens, output_tokens FROM claude_usage WHERE day = ? AND kind IN (${kinds.map(() => '?').join(', ')})`).bind(new Date(now).toISOString().slice(0, 10), ...kinds).all()).results;
     return rows.reduce((a, r) => a + claudeUsd(r.input_tokens, r.output_tokens), 0);
   } catch {
     return 0;
@@ -819,12 +826,15 @@ export async function deskPack(env, { run, rank, now = Date.now() }) {
   try {
     const f = (await env.DB.prepare('SELECT format, heads, summary, body, cards, checks, updated FROM desk_drafts WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
     if (f?.body) {
-      L.push('', `## 【AI 生成】英文稿（北京时间 ${bjTime(f.updated)}）`, '### 备选标题', ...safeJson(f.heads, []).map((h) => '- ' + h), '', '### 摘要', f.summary || '', '', '### 正文', f.body);
+      L.push('', `## 【AI 生成】英文稿（北京时间 ${bjTime(f.updated)}）`, '### 备选标题（A 数字和意外 / B 格局变化 / C 投资者角度 / D 两件大事同框）', ...safeJson(f.heads, []).map((h) => '- ' + h), '', '### 摘要', f.summary || '', '', '### 正文', f.body);
       const cards = safeJson(f.cards, []);
       if (cards.length) L.push('', '### 截图卡片内容（英文和阿语）', JSON.stringify(cards, null, 1));
       const ck = safeJson(f.checks, []);
       if (ck.length) L.push('', '## 【AI 生成】发稿前检查清单（针对上面这篇英文稿）', ...ck.map((x) => '- ' + x));
     }
+    const rv = (await env.DB.prepare('SELECT ok, for_ts, log FROM desk_reviews WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
+    if (f?.body && rv?.ok && rv.for_ts === f.updated && rv.log) L.push('', '## 【AI 生成】复核记录（复核的模型联网查证后改了什么、查了什么）', rv.log);
+    else if (f?.body) L.push('', '（这一版英文稿还没有经过联网复核）');
   } catch {}
   return { ok: true, text: L.join('\n'), n: all.length, full: full.size, pasted: safeJson(d?.pasted, []).length };
 }
@@ -954,13 +964,16 @@ export async function deskCost(env, c, now) {
   const d = new Date(now);
   const dim = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
   const days = new Set(rows.filter((r) => r.day !== day).map((r) => r.day)).size;
-  const desk = (today.desk || 0) + (today.dossier || 0) + (today.draft || 0);
+  const desk = (today.desk || 0) + (today.dossier || 0);
+  const draft = (today.draft || 0) + (today.review || 0);
   const all = Object.values(today).reduce((a, b) => a + b, 0);
   return {
     day,
     today: r2(all),
     desk: r2(desk),
-    fixed: r2(all - desk),
+    draft: r2(draft),
+    dcap: c.draftDailyUsd,
+    fixed: r2(all - desk - draft),
     cap: c.dailyUsd,
     month: r2(month),
     credit: c.monthUsd,
@@ -1045,17 +1058,23 @@ Style
 - Tickers: the editor links every Name (TICKER) to the stock's page in the app, so readers can tap it wherever they are in the piece. Write a listed company as Name (TICKER), e.g. Nvidia (NVDA), Aramco (2222), the first time it appears in EACH paragraph and in each bullet or table row; later mentions inside the same paragraph use the plain name. This applies to every US- or Saudi-listed company in the piece, including ones mentioned once in passing (a rival, a supplier, a customer). Do not put a ticker in headlines, in subheadings, inside a direct quote, or on a possessive (write "shares of Nvidia (NVDA)", not "Nvidia (NVDA)'s shares"). Use only a ticker you are sure of or that the materials give; if unsure, write the name alone and add a CHECK line that starts with the exact words "代码待确认：" followed by the company name.
 - Give the reader a reason to tap through, by reporting and not by asking. Next to a company, when the materials have it, put the thing a holder would want to check next: the latest price move with its time, how far the stock is from a recent high or low, how much of its revenue or orders the news touches, and the next dated event (earnings, a lockup expiry, a hearing, a ruling). If the market has not traded on the news yet, say so and say when it next trades. Never invent any of these, and never tell the reader to go and look.
 
-Headlines
-- Give 5 headlines, all about this article's main story (not a side item), each taking a different angle (newest fact; the key number; the cause or another concrete fact; the consequence or next step; the counterparty or a surprising detail).
-- They should make a reader want to open the piece: use the strongest hook the article has, such as a named person, a vivid term a named strategist used, a sharp contrast between two institutions, or the most striking number. Lead with the most striking number, contrast or named person that the article really contains. It is fine to build a headline on a detail that is only briefly covered, as long as the article does cover it and the headline does not overstate it.
-- Clear subject + active verb + key result. 5 to 10 words. Present tense for what happened, "to + verb" for what is planned. Verbs must match the state of the event (Could / Sees / Warns for forecasts). No tickers, no $, no win-rate claims, no question-mark bait without an answer in the piece.
+Headlines (the same lines serve as the article title and the app push notification, so they decide whether a reader opens the piece at all)
+- Give 14 to 16 headlines in four groups of 3 or 4. Start each group with its sub-heading line exactly as written here: "### A", "### B", "### C", "### D".
+  ### A  Money and surprise: the most striking number in the story (a total, an extreme percentage, a count, a record size) and what it means for someone's wallet.
+  ### B  Ambition and disruption: who gains or loses ground, rules being rewritten, a rival pushed back, the new scale set against what existed before.
+  ### C  Investor angle: the stock move and its size, what a named Wall Street institution said, a real risk or catch that the article itself states. Never invent a motive, a hidden agenda or a "real reason" that no source gives.
+  ### D  Combo: put two of the article's big facts side by side so the reader feels how much is happening at once. Join them with "as", "and", "+" or a colon, and never word it so that one seems to cause the other unless the article says it did.
+- Method: a number near the front (the biggest, most extreme figure the article has; you may compute a total by simple arithmetic, such as per-share amount times shares, but then the article body must state that total too); a real contrast or tension from the story (two camps, before versus after, a giant versus a rule); vivid, active verbs (Surges 7.5%, Doubles Down, Green-Lights, Slams, Shrugs Off) matched to the state of events (Could, Plans, Seeks, Weighs for anything not yet done). Colons, dashes and questions are welcome for rhythm; a question only when the article answers it.
+- 60 to 75 characters each, never more than 80, with the hook in the first 40 characters so it survives a lock-screen cut.
+- Hard rule: every fact, name and number in a headline must appear in the article body. Emotion in the wording is fine; facts that the article does not contain are not. No tickers, no win-rate claims, no buy or sell calls. Headlines within a group must use different hooks, not rewordings of one. On Saudi government policy keep the verbs neutral.
 
 Cards (optional visual blocks the editor can screenshot into the app)
 - Give 1 to 3 cards only when the materials support them; give none rather than force one. Every string in a card must be supported by the materials.
+- Write card text plainly, without source tags: no "per WSJ", "according to Reuters", "reports said" or similar on the lines; the article carries the sourcing. One exception: when the card's core claim is not confirmed (a report, talks, a plan, a forecast), signal that once in the card, best in the title or the first item ("in talks", "reportedly", "planned"), not on every line. In a versus card, naming the institution that holds a view is part of the content, not a source tag. The same applies to the Arabic version.
 - Every card must also carry an Arabic version under the key "ar": an object of the same type and shape with every string translated into clear Modern Standard Arabic as used by Saudi financial media. Keep figures in Western digits (7.4%, $50 billion as 50 مليار دولار), keep tickers in Latin letters, and use the established Arabic name of a company or institution when one exists (أرامكو, الاحتياطي الفيدرالي), otherwise keep the Latin name. Translate meaning, do not add or drop facts.
 - Types, as JSON objects:
   {"type":"numbers","title":"...","items":[{"n":"7.4%","label":"what this number is, at most 12 words"}]}  (3 to 5 items)
-  {"type":"versus","title":"...","left":{"h":"Bulls say","items":["..."]},"right":{"h":"Bears say","items":["..."]}}  (2 to 4 items a side, each at most 18 words, name who says it)
+  {"type":"versus","title":"...","left":{"h":"Bulls say","items":["..."]},"right":{"h":"Bears say","items":["..."]}}  (2 to 4 items a side, each at most 18 words, name the institution or person who holds the view)
   {"type":"timeline","title":"...","items":[{"t":"Nov 25","text":"..."}]}  (3 to 6 items)
   {"type":"watch","title":"What to watch","items":["..."]}  (2 to 4 items)
 
@@ -1063,7 +1082,7 @@ Output exactly these sections, in this order, with these headings and nothing be
 ## FORMAT
 (one line for the editor only: how you organised the piece and, in a few words, why)
 ## HEADLINES
-(5 lines, one headline per line, no numbering)
+(the four groups: each "### A" to "### D" line followed by its 3 or 4 headlines, one per line, no numbering)
 ## SUMMARY
 (one paragraph, 2 to 3 short sentences, at most 65 words, with at least two concrete numbers or dates if the materials have them)
 ## ARTICLE
@@ -1074,10 +1093,10 @@ Output exactly these sections, in this order, with these headings and nothing be
 (a list of at most 8 lines, most important first, one line each, in Chinese: what the editor must verify or fill in before publishing, e.g. numbers that rest on a headline only, prices to add from licensed data, quotes that need the English original)`;
 
 /** 解析模型写的英文稿。返回 { format, heads, summary, body, cards, checks } 或 null */
-export function parseDraft(text) {
+export function parseDraft(text, maxChecks = 8) {
   const src = String(text || '');
   const sec = (name) => {
-    const m = src.match(new RegExp('(?:^|\\n)##\\s*' + name + '\\s*\\n([\\s\\S]*?)(?=\\n##\\s*(?:FORMAT|HEADLINES|SUMMARY|ARTICLE|CARDS|CHECK)\\s*\\n|$)'));
+    const m = src.match(new RegExp('(?:^|\\n)##\\s*' + name + '\\s*\\n([\\s\\S]*?)(?=\\n##\\s*(?:FORMAT|HEADLINES|SUMMARY|ARTICLE|CARDS|CHECK|REVIEW LOG)\\s*\\n|$)'));
     return m ? m[1].trim() : '';
   };
   const lines = (t) =>
@@ -1085,7 +1104,15 @@ export function parseDraft(text) {
       .split('\n')
       .map((l) => l.replace(/^\s*(?:[-*]\s+|\d+[.)]\s+)/, '').replace(/^\*\*(.*)\*\*$/, '$1').trim())
       .filter(Boolean);
-  const heads = lines(sec('HEADLINES')).slice(0, 5);
+  // 标题分 A-D 四组（数字和意外 / 格局变化 / 投资者角度 / 两件大事同框），存成 "[A] 标题"；没分组的旧格式照常收
+  let g = '';
+  const heads = [];
+  for (const l of lines(sec('HEADLINES'))) {
+    const m = l.match(/^#{2,4}\s*([A-D])\b/);
+    if (m) g = m[1];
+    else if (!/^#/.test(l)) heads.push((g ? `[${g}] ` : '') + l.replace(/^\[[A-D]\]\s*/, ''));
+  }
+  heads.splice(16);
   // 正文里自己有 ## 小标题：ARTICLE 一直取到 CARDS 为止
   const am = src.match(/(?:^|\n)##\s*ARTICLE\s*\n/);
   const a = am ? am.index + am[0].length : -1;
@@ -1097,7 +1124,7 @@ export function parseDraft(text) {
     const j = sec('CARDS').match(/\[[\s\S]*\]/);
     cards = (j ? JSON.parse(j[0]) : []).map(tidyCard).filter(Boolean).slice(0, 3);
   } catch {}
-  return { format: lines(sec('FORMAT'))[0]?.slice(0, 160) || '', heads, summary: sec('SUMMARY').replace(/\s+/g, ' ').slice(0, 900), body, cards, checks: lines(sec('CHECK')).slice(0, 8) };
+  return { format: lines(sec('FORMAT'))[0]?.slice(0, 160) || '', heads, summary: sec('SUMMARY').replace(/\s+/g, ' ').slice(0, 900), body, cards, checks: lines(sec('CHECK')).slice(0, maxChecks), log: sec('REVIEW LOG').slice(0, 12000) };
 }
 
 const cs = (v, n) => String(v ?? '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -1229,8 +1256,8 @@ export async function writeDraft(env, { run, rank, alt = false, now = Date.now()
   const old = (await env.DB.prepare('SELECT format, updated FROM desk_drafts WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0] || null;
   if (old && now - old.updated < c.draftMin * 60_000) return { ok: true, cached: true, wait_min: Math.ceil((c.draftMin * 60_000 - (now - old.updated)) / 60_000) };
   if (!claudeUp(env)) return { ok: false, error: 'claude_down' };
-  const spent = await spentToday(env, now);
-  if (spent >= c.dailyUsd) return { ok: false, error: 'budget', spent };
+  const spent = await spentToday(env, now, DRAFT_KINDS);
+  if (spent >= c.draftDailyUsd) return { ok: false, error: 'budget', spent };
   const excl = await exclOf(env, r, t);
   const items = (await topicItems(env, t, c, now)).filter((i) => !excl.has(i.id));
   const d = (await env.DB.prepare('SELECT body, pasted FROM desk_dossiers WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
@@ -1274,10 +1301,12 @@ export async function writeDraft(env, { run, rank, alt = false, now = Date.now()
   if (!res) return { ok: false, error: 'model', detail: claudeState().last_error };
   const out = parseDraft(res.text);
   if (!out) return { ok: false, error: 'parse' };
-  const pre = draftLint(out, user);
-  if (usOpen(now) && t.market !== 'Saudi') pre.unshift('这篇写于美股盘中，里面的涨跌都是盘中数字，没有收盘数据。收盘后请点“用最新材料重写”，或手动更新数字。');
-  if (px) pre.push(`稿子里的股价和涨跌来自内部参考行情（截至北京时间 ${bjTime(px.at)}），发布前请用你们自己的行情数据核对一遍，对外来源写 Sahm Data。`);
-  if (out.cards.some((c) => c.ar)) pre.push('卡片的阿语是机器翻译，发布前请懂阿语的同事看一遍。');
+  // 程序自己加的提醒（不靠 AI）：复核后会原样保留
+  const notes = [];
+  if (usOpen(now) && t.market !== 'Saudi') notes.push('这篇写于美股盘中，里面的涨跌都是盘中数字，没有收盘数据。收盘后请点“用最新材料重写”，或手动更新数字。');
+  if (px) notes.push(`稿子里的股价和涨跌来自内部参考行情（截至北京时间 ${bjTime(px.at)}），发布前请用你们自己的行情数据核对一遍，对外来源写 Sahm Data。`);
+  if (out.cards.some((c) => c.ar)) notes.push('卡片的阿语是机器翻译，发布前请懂阿语的同事看一遍。');
+  const pre = notes.slice(0, usOpen(now) && t.market !== 'Saudi' ? 1 : 0).concat(draftLint(out, user), notes.slice(usOpen(now) && t.market !== 'Saudi' ? 1 : 0));
   out.checks = pre.concat(out.checks).slice(0, 10);
   const usd = claudeUsd(res.usage.input, res.usage.output);
   await env.DB.prepare(
@@ -1286,8 +1315,129 @@ export async function writeDraft(env, { run, rank, alt = false, now = Date.now()
   )
     .bind(r.id, t.rank, out.format, JSON.stringify(out.heads), out.summary, out.body, JSON.stringify(out.cards), JSON.stringify(out.checks), now, now, usd)
     .run();
+  // 留下写稿时给模型的全部材料，复核时原样交给复核的模型（不再重新抓全文、取行情）
+  await env.DB.prepare(
+    `INSERT INTO desk_reviews (run_id, rank, for_ts, ts, ok, log, before, searches, usd, err) VALUES (?, ?, ?, ?, 0, NULL, ?, NULL, NULL, NULL)
+     ON CONFLICT(run_id, rank) DO UPDATE SET for_ts = excluded.for_ts, ts = excluded.ts, ok = 0, log = NULL, before = excluded.before, searches = NULL, usd = NULL, err = NULL`
+  )
+    .bind(r.id, t.rank, now, now, JSON.stringify({ input: user.slice(0, 120000), notes }))
+    .run();
   if (r.id === 0) await evDrafted(env, t.rank, now);
-  return { ok: true, usd, n: srcs.length, fulltext: ft || undefined };
+  return { ok: true, usd, n: srcs.length, fulltext: ft || undefined, review: c.review };
+}
+
+const DRAFT_KINDS = ['draft', 'review'];
+
+export const REVIEW_SYSTEM = `You are the fact-check editor of a retail investing app. A writer has drafted an English markets article from a bundle of materials (mostly Chinese news flashes and paraphrases). You are a second, independent pair of eyes. Your job is to find and fix factual errors before the article goes to the editor, not to restyle it.
+
+What to check, most important first
+1. Identity and status facts the writer may have got from stale knowledge or a thin flash: whether a company is listed and its ticker (US or Tadawul), who holds which job, which company owns which, whether a deal is proposed, agreed, signed or closed.
+2. Dates and times: when the reported event happened and in which time zone; whether the article calls something "today" that happened earlier; days of the week.
+3. Numbers in the headlines, summary, cards and opening paragraphs: values, units, what the figure measures (deal value versus combined market value, cumulative versus one-day), and the yardstick next to it.
+3a. Headlines: each headline's facts, names and numbers must appear in the article body and be right. Fix or replace a headline that states something the body does not contain, overstates the state of events (says done when it is only planned), invents a motive, or, in group D, implies that two facts are causally linked when the article does not say so. Keep the punchy style; replace a headline only when it is wrong.
+4. Who said what: attributions, quotations (quotation marks only for exact English words you can see in the materials or in a source you found), and claims that rest only on a headline-only item.
+5. Prices: the desk's "Reference prices" block in the materials is the price source of record. Check that the article reproduces it correctly (value, time, session label, 52-week distance). Do not replace those prices with figures from the web; if the web clearly contradicts them, keep the block's figure and add a CHECK line.
+
+How to work
+- You may use web search, at most {SEARCHES} times in total. Spend searches on the claims most likely to be wrong and most damaging if wrong (items 1 to 3 above), and search for several related facts in one query where you can. Do not search for what the materials already establish beyond doubt, such as a HIGH RELIABILITY pasted item. When you run out of searches, finish with what you have.
+- Prefer original or top-tier sources (company filings and press releases, exchanges, regulators, Reuters, Bloomberg, WSJ, FT, CNBC, AP). Treat SEO aggregators and content farms as weak; one weak source does not verify a claim.
+- Fix errors directly, with the smallest edit that makes the text right. You may add a short fact you verified (for example a ticker, a listing date, a missing attribution) when it corrects or clarifies the piece, and you may delete a claim you cannot support. Do not rewrite sentences that are right, do not change the structure, headline angles or tone, and do not add new sections.
+- If a claim that matters cannot be verified, either soften it so it says only what is supported, or leave it and flag it under CHECK. Never present an unverified claim as confirmed.
+- Your edits must keep every one of the writer's rules, which are given below under "Writer's rules". One exception: rule 1 ("only from the materials") is relaxed for you, because facts you verified through search may be used to correct the piece. Never name a source you found in the article itself unless it is an outlet the rules allow crediting and it originated the reporting; never name Chinese aggregators or Argaam.
+
+Output exactly these sections, in this order, with these headings and nothing before or after:
+## FORMAT
+(the writer's FORMAT line, unchanged)
+## HEADLINES
+(all headlines in the same "### A" to "### D" groups, corrected where needed)
+## SUMMARY
+(corrected)
+## ARTICLE
+(the full corrected article in Markdown)
+## CARDS
+(the full corrected JSON array, including the Arabic "ar" versions; fix the Arabic too when you fix the English)
+## CHECK
+(at most 12 lines, in Chinese, one line each. Every line starts with exactly one of these labels: 【未能核实】 for a claim that matters and that you could not verify (say what to confirm and what you tried); 【已改正】 for an error you fixed (old versus new, and the source); 【已核实】 for an important claim you confirmed (name the source). Put all 【未能核实】 lines first. Keep the writer's "代码待确认：" lines if you could not confirm the ticker; if you confirmed it, fix the article and drop the line.)
+## REVIEW LOG
+(in Chinese, for the editor: 1) a numbered list of every change you made, quoting the old and new wording briefly, with the reason; 2) what you checked and the result, with the URL of each source you relied on; 3) one or two sentences on the draft's overall accuracy.)
+
+Writer's rules
+`;
+
+/** "[A] 标题" 列表拼回 ### A 分组的写法 */
+function headsAsText(hs) {
+  const out = [];
+  let g = '';
+  for (const h of hs) {
+    const m = h.match(/^\[([A-D])\]\s*/);
+    if (m && m[1] !== g) out.push('### ' + (g = m[1]));
+    out.push(m ? h.slice(m[0].length) : h);
+  }
+  return out;
+}
+
+/** 读稿子的现有版本，拼回写稿时的分节格式，交给复核的模型 */
+function draftAsText(f) {
+  return [`## FORMAT`, f.format || '', `## HEADLINES`, ...headsAsText(safeJson(f.heads, [])), `## SUMMARY`, f.summary || '', `## ARTICLE`, f.body || '', `## CARDS`, JSON.stringify(safeJson(f.cards, []), null, 1), `## CHECK`, ...safeJson(f.checks, []).map((x) => '- ' + x)].join('\n');
+}
+
+/** 复核清单排序：查不到的放最前，然后是程序的检查，再是改正过的和核实过的 */
+function mergeChecks(review, lint, notes) {
+  const bad = review.filter((x) => /^【未能核实】|代码待确认/.test(x));
+  const rest = review.filter((x) => !bad.includes(x));
+  rest.sort((a, b) => (/^【已改正】/.test(b) ? 1 : 0) - (/^【已改正】/.test(a) ? 1 : 0));
+  return bad.concat(lint, notes, rest).slice(0, 18);
+}
+
+/**
+ * 复核一篇英文稿：另一个独立的模型（默认 Opus）拿着稿子和写稿时的全部材料，联网查证（每篇最多 reviewSearches 次），
+ * 直接改错，重写检查清单（查不到的标“未能核实”，网页上标红），并留一份复核记录。写稿的那一版保存在 desk_reviews.before 里。
+ */
+export async function reviewDraft(env, { run, rank, now = Date.now() }) {
+  const c = deskConfig(env);
+  if (!c.on) return { ok: false, error: 'off' };
+  await ensureTables(env);
+  const { r, t } = (await topicOf(env, run, rank, now)) || {};
+  if (!t) return { ok: false, error: 'no_topic' };
+  const f = (await env.DB.prepare('SELECT format, heads, summary, body, cards, checks, updated FROM desk_drafts WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
+  if (!f?.body) return { ok: false, error: 'no_draft' };
+  const rv = (await env.DB.prepare('SELECT * FROM desk_reviews WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
+  if (rv?.ok && rv.for_ts === f.updated) return { ok: true, cached: true };
+  const before = safeJson(rv?.before, {});
+  if (!before.input) return { ok: false, error: 'no_input' }; // 这篇是复核功能上线前写的：重写一次才有材料可交给复核
+  if (!claudeUp(env)) return { ok: false, error: 'claude_down' };
+  const spent = await spentToday(env, now, DRAFT_KINDS);
+  if (spent >= c.draftDailyUsd) return { ok: false, error: 'budget', spent };
+  const nyNow = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(now));
+  const user = `Now: ${bjTime(now)} Beijing time (${nyNow} New York time).\n\n# THE DRAFT TO CHECK\n\n${draftAsText(f)}\n\n# EVERYTHING THE WRITER WAS GIVEN (topic, reference prices, materials)\n\n${before.input}`;
+  const fail = async (err, usd = 0) => {
+    await env.DB.prepare('UPDATE desk_reviews SET ts = ?, ok = 0, err = ?, usd = COALESCE(usd, 0) + ? WHERE run_id = ? AND rank = ?').bind(now, err, usd, r.id, t.rank).run();
+    return { ok: false, error: 'review', detail: err };
+  };
+  const res = await claudeText(env, {
+    system: REVIEW_SYSTEM.replace('{SEARCHES}', String(c.reviewSearches)) + DRAFT_SYSTEM.split('\nOutput exactly these sections')[0],
+    user,
+    maxTokens: 24000,
+    kind: 'review',
+    effort: 'medium',
+    model: c.reviewModel,
+    timeout: 280_000,
+    tools: c.reviewSearches > 0 ? [{ type: 'web_search_20260209', name: 'web_search', max_uses: c.reviewSearches }] : null,
+  });
+  if (!res) return fail(String(claudeState().last_error || 'model').slice(0, 200));
+  const usd = claudeUsd(res.usage.input, res.usage.output);
+  const out = parseDraft(res.text, 12);
+  if (!out) return fail('parse', usd);
+  // 程序检查再跑一遍：复核查到的网页内容写在复核记录里，所以数字在记录里出现过也算有出处
+  const lint = draftLint(out, before.input + '\n' + out.log);
+  out.checks = mergeChecks(out.checks, lint, before.notes || []);
+  await env.DB.prepare('UPDATE desk_drafts SET heads = ?, summary = ?, body = ?, cards = ?, checks = ?, updated = ?, usd = COALESCE(usd, 0) + ? WHERE run_id = ? AND rank = ?')
+    .bind(JSON.stringify(out.heads), out.summary, out.body, JSON.stringify(out.cards.length || !safeJson(f.cards, []).length ? out.cards : safeJson(f.cards, [])), JSON.stringify(out.checks), now, usd, r.id, t.rank)
+    .run();
+  await env.DB.prepare('UPDATE desk_reviews SET for_ts = ?, ts = ?, ok = 1, log = ?, before = ?, searches = ?, usd = ?, err = NULL WHERE run_id = ? AND rank = ?')
+    .bind(now, now, out.log, JSON.stringify({ ...before, heads: safeJson(f.heads, []), summary: f.summary, body: f.body, cards: safeJson(f.cards, []), checks: safeJson(f.checks, []) }), res.usage.searches || 0, usd, r.id, t.rank)
+    .run();
+  return { ok: true, usd, searches: res.usage.searches || 0 };
 }
 
 /* ---------- 行情（第 4 步）：页面上只给管理模式看；英文稿里可以引用，带时间，发布前由用户用自己的数据核对 ---------- */
