@@ -8,7 +8,7 @@
 import { metaGet, metaSet } from './dbguard.js';
 import { storyAlias, resolveAlias } from './events.js';
 import { originOf, countedAs } from './origin.js';
-import { deskConfig, deskCost, nextSlot, realWho, matchWritten, deskMood } from './desk.js';
+import { deskConfig, deskCost, nextSlot, realWho, matchWritten, deskMood, looseHooks } from './desk.js';
 
 const H = 3_600_000;
 export const STATES = ['new', 'follow', 'write', 'drafted', 'published', 'skip'];
@@ -311,10 +311,9 @@ export async function boardState(env, { now = Date.now() } = {}) {
     out.mood = safeJson(meeting.mood, null);
   }
   // 多空情绪用现在的消息现算（最近 24 小时，就是上面已经读出来的这批，不多读数据库），不再停在上一场选题会那一刻；
-  // “比上一场更偏多 / 更偏空”仍然是和上一场选题会比。还没成题的吸睛消息那份名单照旧用选题会的
+  // “比上一场更偏多 / 更偏空”仍然是和上一场选题会比。还没成题的吸睛消息在下面排完榜后现算
   try {
     const live = deskMood(rows.filter((r) => r.ts > now - 24 * H), out.mood);
-    live.loose = out.mood?.loose;
     live.h = 24;
     out.mood = live;
   } catch {}
@@ -404,6 +403,13 @@ export async function boardState(env, { now = Date.now() } = {}) {
   });
   out.run.topics = keep.filter((x) => x.rank);
   out.total = by.size;
+  // 还没成题的吸睛消息也用现在的消息现算（最近 24 小时，不多读数据库）：以前用的是上一场选题会存下的名单，选题会不开就一直停在旧消息上
+  try {
+    if (out.mood) {
+      const onBoard = out.run.topics.map((t) => ({ ids: (by.get(t.name)?.items || []).map((i) => i.id), hooks: t.hook ? [t.hook] : [] }));
+      out.mood.loose = looseHooks(rows.filter((r) => r.ts > now - 24 * H), onBoard);
+    }
+  } catch {}
 
   const ids = out.run.topics.map((x) => x.rank);
   try {
