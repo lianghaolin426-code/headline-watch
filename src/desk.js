@@ -1070,10 +1070,11 @@ Headlines (the same lines serve as the article title and the app push notificati
 
 Cards (optional visual blocks the editor can screenshot into the app)
 - Give 1 to 3 cards only when the materials support them; give none rather than force one. Every string in a card must be supported by the materials.
+- Write card text plainly, without source tags: no "per WSJ", "according to Reuters", "reports said" or similar on the lines; the article carries the sourcing. One exception: when the card's core claim is not confirmed (a report, talks, a plan, a forecast), signal that once in the card, best in the title or the first item ("in talks", "reportedly", "planned"), not on every line. In a versus card, naming the institution that holds a view is part of the content, not a source tag. The same applies to the Arabic version.
 - Every card must also carry an Arabic version under the key "ar": an object of the same type and shape with every string translated into clear Modern Standard Arabic as used by Saudi financial media. Keep figures in Western digits (7.4%, $50 billion as 50 مليار دولار), keep tickers in Latin letters, and use the established Arabic name of a company or institution when one exists (أرامكو, الاحتياطي الفيدرالي), otherwise keep the Latin name. Translate meaning, do not add or drop facts.
 - Types, as JSON objects:
   {"type":"numbers","title":"...","items":[{"n":"7.4%","label":"what this number is, at most 12 words"}]}  (3 to 5 items)
-  {"type":"versus","title":"...","left":{"h":"Bulls say","items":["..."]},"right":{"h":"Bears say","items":["..."]}}  (2 to 4 items a side, each at most 18 words, name who says it)
+  {"type":"versus","title":"...","left":{"h":"Bulls say","items":["..."]},"right":{"h":"Bears say","items":["..."]}}  (2 to 4 items a side, each at most 18 words, name the institution or person who holds the view)
   {"type":"timeline","title":"...","items":[{"t":"Nov 25","text":"..."}]}  (3 to 6 items)
   {"type":"watch","title":"What to watch","items":["..."]}  (2 to 4 items)
 
