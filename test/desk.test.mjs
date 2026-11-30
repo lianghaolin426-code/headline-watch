@@ -129,7 +129,7 @@ test('desk: topic status, written match, mood, draft parsing and quotes', async 
   assert.equal(mood.vlean, null);
   assert.equal(mood.bears[0].who, 'Goldman Sachs|高盛');
   const d = parseDraft('## FORMAT\nFive numbers\n## HEADLINES\n**One two three four**\n2. Two\n- Three\nFour\nFive\nSix\n## SUMMARY\nSum.\n## ARTICLE\n## What happened\n' + 'word '.repeat(100) + '\n## Next\nmore\n## CARDS\n[{"type":"numbers","title":"T","items":[{"n":"7%","label":"a"},{"n":"3","label":"b"}]},{"type":"nope"}]\n## CHECK\n- 核对一');
-  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five']);
+  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five', 'Six'] // 现在最多 16 条（分 A-D 四组）);
   assert.match(d.body, /^## What happened/);
   assert.match(d.body, /more$/);
   assert.equal(d.cards.length, 1);
@@ -295,4 +295,12 @@ test('review: web-search turn resumes after pause_turn, bills searches, keeps on
   assert.deepEqual(out.checks, ['【未能核实】甲', '【已核实】乙']);
   assert.match(out.log, /^1\. changed x/);
   assert.match(out.body, /## Sub/);
+});
+
+test('parseDraft: headlines come in A-D groups and are stored with their group tag', async () => {
+  const { parseDraft } = await import('../src/desk.js');
+  const t = '## FORMAT\nx\n## HEADLINES\n### A\n$18 Billion: one\n- two\n### B\nthree\n### C\nfour\n### D\nfive + six\n## SUMMARY\ns\n## ARTICLE\n' + 'Body. '.repeat(90) + '\n## CARDS\n[]\n## CHECK\n- a';
+  const out = parseDraft(t);
+  assert.deepEqual(out.heads, ['[A] $18 Billion: one', '[A] two', '[B] three', '[C] four', '[D] five + six']);
+  assert.deepEqual(parseDraft(t.replace(/### [A-D]\n/g, '')).heads, ['$18 Billion: one', 'two', 'three', 'four', 'five + six']);
 });

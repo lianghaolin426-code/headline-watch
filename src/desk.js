@@ -826,7 +826,7 @@ export async function deskPack(env, { run, rank, now = Date.now() }) {
   try {
     const f = (await env.DB.prepare('SELECT format, heads, summary, body, cards, checks, updated FROM desk_drafts WHERE run_id = ? AND rank = ?').bind(r.id, t.rank).all()).results?.[0];
     if (f?.body) {
-      L.push('', `## 【AI 生成】英文稿（北京时间 ${bjTime(f.updated)}）`, '### 备选标题', ...safeJson(f.heads, []).map((h) => '- ' + h), '', '### 摘要', f.summary || '', '', '### 正文', f.body);
+      L.push('', `## 【AI 生成】英文稿（北京时间 ${bjTime(f.updated)}）`, '### 备选标题（A 数字和意外 / B 格局变化 / C 投资者角度 / D 两件大事同框）', ...safeJson(f.heads, []).map((h) => '- ' + h), '', '### 摘要', f.summary || '', '', '### 正文', f.body);
       const cards = safeJson(f.cards, []);
       if (cards.length) L.push('', '### 截图卡片内容（英文和阿语）', JSON.stringify(cards, null, 1));
       const ck = safeJson(f.checks, []);
@@ -1058,10 +1058,15 @@ Style
 - Tickers: the editor links every Name (TICKER) to the stock's page in the app, so readers can tap it wherever they are in the piece. Write a listed company as Name (TICKER), e.g. Nvidia (NVDA), Aramco (2222), the first time it appears in EACH paragraph and in each bullet or table row; later mentions inside the same paragraph use the plain name. This applies to every US- or Saudi-listed company in the piece, including ones mentioned once in passing (a rival, a supplier, a customer). Do not put a ticker in headlines, in subheadings, inside a direct quote, or on a possessive (write "shares of Nvidia (NVDA)", not "Nvidia (NVDA)'s shares"). Use only a ticker you are sure of or that the materials give; if unsure, write the name alone and add a CHECK line that starts with the exact words "代码待确认：" followed by the company name.
 - Give the reader a reason to tap through, by reporting and not by asking. Next to a company, when the materials have it, put the thing a holder would want to check next: the latest price move with its time, how far the stock is from a recent high or low, how much of its revenue or orders the news touches, and the next dated event (earnings, a lockup expiry, a hearing, a ruling). If the market has not traded on the news yet, say so and say when it next trades. Never invent any of these, and never tell the reader to go and look.
 
-Headlines
-- Give 5 headlines, all about this article's main story (not a side item), each taking a different angle (newest fact; the key number; the cause or another concrete fact; the consequence or next step; the counterparty or a surprising detail).
-- They should make a reader want to open the piece: use the strongest hook the article has, such as a named person, a vivid term a named strategist used, a sharp contrast between two institutions, or the most striking number. Lead with the most striking number, contrast or named person that the article really contains. It is fine to build a headline on a detail that is only briefly covered, as long as the article does cover it and the headline does not overstate it.
-- Clear subject + active verb + key result. 5 to 10 words. Present tense for what happened, "to + verb" for what is planned. Verbs must match the state of the event (Could / Sees / Warns for forecasts). No tickers, no $, no win-rate claims, no question-mark bait without an answer in the piece.
+Headlines (the same lines serve as the article title and the app push notification, so they decide whether a reader opens the piece at all)
+- Give 14 to 16 headlines in four groups of 3 or 4. Start each group with its sub-heading line exactly as written here: "### A", "### B", "### C", "### D".
+  ### A  Money and surprise: the most striking number in the story (a total, an extreme percentage, a count, a record size) and what it means for someone's wallet.
+  ### B  Ambition and disruption: who gains or loses ground, rules being rewritten, a rival pushed back, the new scale set against what existed before.
+  ### C  Investor angle: the stock move and its size, what a named Wall Street institution said, a real risk or catch that the article itself states. Never invent a motive, a hidden agenda or a "real reason" that no source gives.
+  ### D  Combo: put two of the article's big facts side by side so the reader feels how much is happening at once. Join them with "as", "and", "+" or a colon, and never word it so that one seems to cause the other unless the article says it did.
+- Method: a number near the front (the biggest, most extreme figure the article has; you may compute a total by simple arithmetic, such as per-share amount times shares, but then the article body must state that total too); a real contrast or tension from the story (two camps, before versus after, a giant versus a rule); vivid, active verbs (Surges 7.5%, Doubles Down, Green-Lights, Slams, Shrugs Off) matched to the state of events (Could, Plans, Seeks, Weighs for anything not yet done). Colons, dashes and questions are welcome for rhythm; a question only when the article answers it.
+- 60 to 75 characters each, never more than 80, with the hook in the first 40 characters so it survives a lock-screen cut.
+- Hard rule: every fact, name and number in a headline must appear in the article body. Emotion in the wording is fine; facts that the article does not contain are not. No tickers, no win-rate claims, no buy or sell calls. Headlines within a group must use different hooks, not rewordings of one. On Saudi government policy keep the verbs neutral.
 
 Cards (optional visual blocks the editor can screenshot into the app)
 - Give 1 to 3 cards only when the materials support them; give none rather than force one. Every string in a card must be supported by the materials.
@@ -1076,7 +1081,7 @@ Output exactly these sections, in this order, with these headings and nothing be
 ## FORMAT
 (one line for the editor only: how you organised the piece and, in a few words, why)
 ## HEADLINES
-(5 lines, one headline per line, no numbering)
+(the four groups: each "### A" to "### D" line followed by its 3 or 4 headlines, one per line, no numbering)
 ## SUMMARY
 (one paragraph, 2 to 3 short sentences, at most 65 words, with at least two concrete numbers or dates if the materials have them)
 ## ARTICLE
@@ -1098,7 +1103,15 @@ export function parseDraft(text, maxChecks = 8) {
       .split('\n')
       .map((l) => l.replace(/^\s*(?:[-*]\s+|\d+[.)]\s+)/, '').replace(/^\*\*(.*)\*\*$/, '$1').trim())
       .filter(Boolean);
-  const heads = lines(sec('HEADLINES')).slice(0, 5);
+  // 标题分 A-D 四组（数字和意外 / 格局变化 / 投资者角度 / 两件大事同框），存成 "[A] 标题"；没分组的旧格式照常收
+  let g = '';
+  const heads = [];
+  for (const l of lines(sec('HEADLINES'))) {
+    const m = l.match(/^#{2,4}\s*([A-D])\b/);
+    if (m) g = m[1];
+    else if (!/^#/.test(l)) heads.push((g ? `[${g}] ` : '') + l.replace(/^\[[A-D]\]\s*/, ''));
+  }
+  heads.splice(16);
   // 正文里自己有 ## 小标题：ARTICLE 一直取到 CARDS 为止
   const am = src.match(/(?:^|\n)##\s*ARTICLE\s*\n/);
   const a = am ? am.index + am[0].length : -1;
@@ -1320,6 +1333,7 @@ What to check, most important first
 1. Identity and status facts the writer may have got from stale knowledge or a thin flash: whether a company is listed and its ticker (US or Tadawul), who holds which job, which company owns which, whether a deal is proposed, agreed, signed or closed.
 2. Dates and times: when the reported event happened and in which time zone; whether the article calls something "today" that happened earlier; days of the week.
 3. Numbers in the headlines, summary, cards and opening paragraphs: values, units, what the figure measures (deal value versus combined market value, cumulative versus one-day), and the yardstick next to it.
+3a. Headlines: each headline's facts, names and numbers must appear in the article body and be right. Fix or replace a headline that states something the body does not contain, overstates the state of events (says done when it is only planned), invents a motive, or, in group D, implies that two facts are causally linked when the article does not say so. Keep the punchy style; replace a headline only when it is wrong.
 4. Who said what: attributions, quotations (quotation marks only for exact English words you can see in the materials or in a source you found), and claims that rest only on a headline-only item.
 5. Prices: the desk's "Reference prices" block in the materials is the price source of record. Check that the article reproduces it correctly (value, time, session label, 52-week distance). Do not replace those prices with figures from the web; if the web clearly contradicts them, keep the block's figure and add a CHECK line.
 
@@ -1334,7 +1348,7 @@ Output exactly these sections, in this order, with these headings and nothing be
 ## FORMAT
 (the writer's FORMAT line, unchanged)
 ## HEADLINES
-(the 5 headlines, corrected where needed)
+(all headlines in the same "### A" to "### D" groups, corrected where needed)
 ## SUMMARY
 (corrected)
 ## ARTICLE
@@ -1349,9 +1363,21 @@ Output exactly these sections, in this order, with these headings and nothing be
 Writer's rules
 `;
 
+/** "[A] 标题" 列表拼回 ### A 分组的写法 */
+function headsAsText(hs) {
+  const out = [];
+  let g = '';
+  for (const h of hs) {
+    const m = h.match(/^\[([A-D])\]\s*/);
+    if (m && m[1] !== g) out.push('### ' + (g = m[1]));
+    out.push(m ? h.slice(m[0].length) : h);
+  }
+  return out;
+}
+
 /** 读稿子的现有版本，拼回写稿时的分节格式，交给复核的模型 */
 function draftAsText(f) {
-  return [`## FORMAT`, f.format || '', `## HEADLINES`, ...safeJson(f.heads, []), `## SUMMARY`, f.summary || '', `## ARTICLE`, f.body || '', `## CARDS`, JSON.stringify(safeJson(f.cards, []), null, 1), `## CHECK`, ...safeJson(f.checks, []).map((x) => '- ' + x)].join('\n');
+  return [`## FORMAT`, f.format || '', `## HEADLINES`, ...headsAsText(safeJson(f.heads, [])), `## SUMMARY`, f.summary || '', `## ARTICLE`, f.body || '', `## CARDS`, JSON.stringify(safeJson(f.cards, []), null, 1), `## CHECK`, ...safeJson(f.checks, []).map((x) => '- ' + x)].join('\n');
 }
 
 /** 复核清单排序：查不到的放最前，然后是程序的检查，再是改正过的和核实过的 */
