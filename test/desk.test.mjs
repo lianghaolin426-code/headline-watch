@@ -129,7 +129,7 @@ test('desk: topic status, written match, mood, draft parsing and quotes', async 
   assert.equal(mood.vlean, null);
   assert.equal(mood.bears[0].who, 'Goldman Sachs|高盛');
   const d = parseDraft('## FORMAT\nFive numbers\n## HEADLINES\n**One two three four**\n2. Two\n- Three\nFour\nFive\nSix\n## SUMMARY\nSum.\n## ARTICLE\n## What happened\n' + 'word '.repeat(100) + '\n## Next\nmore\n## CARDS\n[{"type":"numbers","title":"T","items":[{"n":"7%","label":"a"},{"n":"3","label":"b"}]},{"type":"nope"}]\n## CHECK\n- 核对一');
-  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five', 'Six'] // 现在最多 16 条（分 A-D 四组）);
+  assert.deepEqual(d.heads, ['One two three four', 'Two', 'Three', 'Four', 'Five', 'Six']);
   assert.match(d.body, /^## What happened/);
   assert.match(d.body, /more$/);
   assert.equal(d.cards.length, 1);
