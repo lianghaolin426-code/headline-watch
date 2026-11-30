@@ -1380,8 +1380,10 @@ const app = {
       }
 
       case '/api/desk/quotes': {
-        // 参考价只供内部看（数据源条款）：只有带管理密码才给。也用来让网页确认管理密码对不对
-        if (!env.ADMIN_KEY || req.headers.get('X-HW-Admin') !== env.ADMIN_KEY) return json({ ok: false, error: 'admin' }, 403);
+        // 参考价：用户 2026-11-30 决定访客也能看（接受雅虎条款风险）。所有人共用一份缓存，10 分钟内最多向雅虎取一轮，访客多不会多请求。
+        // 带了管理密码但不对，仍然拒绝：网页靠这个确认管理密码对不对
+        const hk = req.headers.get('X-HW-Admin');
+        if (hk && (!env.ADMIN_KEY || hk !== env.ADMIN_KEY)) return json({ ok: false, error: 'admin' }, 403);
         // 要哪些股票：榜上靠前的事件里出现的（用缓存里的榜，不为这个重算）
         let extra = null;
         try {
@@ -1389,7 +1391,8 @@ const app = {
           extra = [];
           for (const t of (bd?.run?.topics || []).slice(0, 14)) for (const k of t.tickers || []) if (!extra.includes(k)) extra.push(k);
         } catch {}
-        return json({ admin: true, ...(await deskQuotes(env, { extra })) });
+        const qr = await deskQuotes(env, { extra });
+        return json(hk ? { admin: true, ...qr } : { ok: qr.ok, at: qr.at, quotes: qr.quotes, error: qr.ok ? undefined : 'x' });
       }
 
       case '/api/desk/run':

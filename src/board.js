@@ -452,7 +452,7 @@ export async function boardState(env, { now = Date.now() } = {}) {
 /** 给没带管理密码的访客看的版本：榜本身可以看；状态、理由、深读、稿件、已写记录、行情、花费都不给 */
 export function boardPublic(st) {
   if (!st) return st;
-  const topics = (st.run?.topics || []).map(({ wr, note, seen, fresh, px, state, state_ts, why, ...t }) => ({ ...t, state: 'new', why: (why || []).filter((x) => x[0] !== 'px' && x[0] !== 'wr') }));
+  const topics = (st.run?.topics || []).map(({ wr, note, seen, fresh, state, state_ts, why, ...t }) => ({ ...t, state: 'new', why: (why || []).filter((x) => x[0] !== 'wr') }));
   return { ...st, run: { ...st.run, topics }, dossiers: {}, drafts: {}, pasted: {}, written: [], sources: [], cost: undefined, fulltext: undefined, calib: undefined, guest: true };
 }
 
