@@ -18,6 +18,7 @@ import { deskCron, deskState, deskPick, runDesk, writeDossier, deskConfig, deskP
 import { fetchFullText, fullTextSelfTest } from './fulltext.js';
 import { mergeStories, mergeConfig, storyAlias, resolveAlias } from './events.js';
 import { boardState, boardPublic, eventDetail, evAct } from './board.js';
+import { addListed } from './listed.js';
 import { fullTextConfig } from './fulltext.js';
 import { pageable, fetchPage, rawPage } from './backfill.js';
 import { guard, flushReads, budget, cached, ensureSchema, dbBlocked, noteDbError, readsStatus, metaGet, metaSet, cacheSet, LEVELS } from './dbguard.js';
@@ -175,6 +176,7 @@ async function scoreItems(env, cfg, list, report) {
       if (it.kwHit) it.score = Math.max(it.score, 6);
       it.scoreBy = 'ai';
       it.tags = scores.tags?.[k] || null;
+      if (it.tags) it.tags.tickers = addListed(it.title, it.tags.tickers);
       // 选题分：这条能不能当写稿的原料（和突发分分开判断）。够得上大事的，选题分不低于突发分
       const pk = scores.picks?.[k];
       it.pick = pk != null ? Math.max(pk, it.score >= 8 ? Math.min(10, it.score) : 0) : null;

@@ -74,7 +74,7 @@ function cleanTag(t) {
   const tickers = String(Array.isArray(t.k) ? t.k.join(',') : t.k ?? '')
     .toUpperCase()
     .split(/[,;/]+/)
-    .map((x) => x.trim().replace(/^\$/, '').replace(/\.SR$/, ''))
+    .map((x) => x.trim().replace(/^\$/, '').replace(/\.(SR|O|OQ|N)$/, ''))
     .filter((x) => /^[A-Z]{1,5}(\.[A-Z])?$|^\d{4}$/.test(x))
     .slice(0, 3)
     .join(',');

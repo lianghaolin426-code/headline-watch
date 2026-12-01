@@ -9,6 +9,7 @@ import { metaGet, metaSet } from './dbguard.js';
 import { storyAlias, resolveAlias } from './events.js';
 import { originOf, countedAs } from './origin.js';
 import { deskConfig, deskCost, nextSlot, realWho, matchWritten, deskMood, looseHooks } from './desk.js';
+import { addListed } from './listed.js';
 
 const H = 3_600_000;
 export const STATES = ['new', 'follow', 'write', 'drafted', 'published', 'skip'];
@@ -168,7 +169,7 @@ export function eventCard(name, items, gts, now) {
   const eff = Math.max(...its.map(fade));
   const heat = heatOf({ ts: its.map((i) => i.ts), outs: [...outs].map(([o, first]) => ({ o, first })), sc: its.map((i) => ({ ts: i.ts, s: i.score || 0 })), whos: [...whos].map(([w, first]) => ({ w, first })) }, gts, now);
   const tkc = new Map();
-  for (const i of its) for (const t of String(i.tickers || '').split(',')) if (t.trim()) tkc.set(t.trim().toUpperCase(), (tkc.get(t.trim().toUpperCase()) || 0) + 1);
+  for (const i of its) for (const t of addListed(i.title, i.tickers).split(',')) if (t.trim()) tkc.set(t.trim().toUpperCase(), (tkc.get(t.trim().toUpperCase()) || 0) + 1);
   const tpc = new Map();
   for (const i of its) {
     const t = String(i.topic || '').split('|')[0].trim();
@@ -376,6 +377,8 @@ export async function boardState(env, { now = Date.now() } = {}) {
       days: row?.created && now - row.created >= 36 * H ? Math.floor((now - row.created) / (24 * H)) + 1 : undefined,
       fresh: row?.seen ? card.tsl.filter((t) => t > row.seen).length : undefined,
     });
+    // 最早报道时间：48 小时窗口里最早那条；事件更早就已上榜的（窗口外的消息已不在手上），用它第一次上榜的时间
+    if (row?.created && row.created < card.first) card.first = row.created;
     if (snap?.market && card.n === 0) card.market = snap.market;
     if (snap?.tickers?.length) card.tickers = [...new Set(snap.tickers.concat(card.tickers))].slice(0, 4);
     delete card.tsl;
