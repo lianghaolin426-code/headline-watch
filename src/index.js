@@ -898,6 +898,14 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
 
   // ---- 打分：规则粗筛出候选 → AI 打分 → 来源加权、例行新闻减分 ----
   if (fresh.length) {
+    // 一轮新消息超过 AI 单轮上限时，装不下的记为 wait，下一轮由上面的攒批逻辑接着打分。
+    // 以前装不下的直接按规则打分，规则没命中就一直没有分数，也进不了事件（放在多源确认之前，免得下一轮重复计入；2026-12-01 Burry 那条就是这样漏的）
+    if (fresh.length > cfg.maxAi && cfg.aiOn && (env.AI || claudeOn(env)) && cfg.aiWaitMin > 0 && !inputs) {
+      fresh.sort((a, b) => (b.hits.length > 0) + (b.weight >= 1) - ((a.hits.length > 0) + (a.weight >= 1)) || b.ts - a.ts);
+      const over = fresh.splice(cfg.maxAi);
+      await db.batch(over.map((it) => db.prepare("UPDATE items SET score_by = 'wait' WHERE id = ?").bind(it.id)));
+      report.deferred = over.length;
+    }
     const bumps = await findConfirmations(env, cfg, fresh, now);
     if (cfg.onlyNew.size) await dropKnown(env, cfg, fresh, report, now);
     if (fresh.length) await scoreItems(env, cfg, fresh, report);
