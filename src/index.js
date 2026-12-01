@@ -949,8 +949,13 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
 
     // 旧快讯被新来源证实：加分；刚过阈值、这件事还没推送过的，补推
     const upd = [];
-    for (const { row, add, by } of bumps) {
+    for (const b of bumps) {
+      const { row } = b;
       if (row.base_score == null) continue;
+      // 这一轮被推迟打分的消息不算证实：下一轮它回来时会再算一次，这里算了就重复了
+      const by = b.by.filter((f) => !f.deferred);
+      const add = new Set(by.map((f) => f.source));
+      if (!add.size) continue;
       const confirms = (row.confirms || 0) + add.size;
       const score = Math.min(10, row.base_score + confirmBoost(confirms));
       const important = score >= cfg.threshold;
