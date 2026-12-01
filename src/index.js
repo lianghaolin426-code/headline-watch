@@ -884,8 +884,8 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
         // 等了半小时还没轮到的（极少见），不再等 AI，交给规则，免得一直显示“待评分”
         // 只看 30 分钟到 3 小时前的（不加下限会把整张表扫一遍）
         await db.prepare("UPDATE items SET score_by = NULL WHERE seen_at > ? AND seen_at <= ? AND score_by = 'wait'").bind(now - 3 * 3_600_000, now - 30 * 60_000).run();
-        const room = Math.max(0, cfg.maxAi - fresh.length);
-        for (const r of pend.slice(0, room)) fresh.push(Object.assign(enrich(r, cfg), { firstRun: false }));
+        // 等着的全部放进来（标 waited），装不下时下面按“等得久的先打”截断，免得连续高峰时它们一直排不上
+        for (const r of pend) fresh.push(Object.assign(enrich(r, cfg), { firstRun: false, waited: true }));
       } else if (fresh.length) {
         await db.batch(fresh.map((it) => db.prepare("UPDATE items SET score_by = 'wait' WHERE id = ?").bind(it.id)));
         report.waiting = waiting;
@@ -901,7 +901,7 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     // 一轮新消息超过 AI 单轮上限时，装不下的记为 wait，下一轮由上面的攒批逻辑接着打分。
     // 以前装不下的直接按规则打分，规则没命中就一直没有分数，也进不了事件（放在多源确认之前，免得下一轮重复计入；2026-12-01 Burry 那条就是这样漏的）
     if (fresh.length > cfg.maxAi && cfg.aiOn && (env.AI || claudeOn(env)) && cfg.aiWaitMin > 0 && !inputs) {
-      fresh.sort((a, b) => (b.hits.length > 0) + (b.weight >= 1) - ((a.hits.length > 0) + (a.weight >= 1)) || b.ts - a.ts);
+      fresh.sort((a, b) => !!b.waited - !!a.waited || (b.hits.length > 0) + (b.weight >= 1) - ((a.hits.length > 0) + (a.weight >= 1)) || (a.waited ? a.seen_at - b.seen_at : b.ts - a.ts));
       const over = fresh.splice(cfg.maxAi);
       await db.batch(over.map((it) => db.prepare("UPDATE items SET score_by = 'wait' WHERE id = ?").bind(it.id)));
       report.deferred = over.length;
