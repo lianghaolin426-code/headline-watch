@@ -901,7 +901,9 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     // 一轮新消息超过 AI 单轮上限时，装不下的记为 wait，下一轮由上面的攒批逻辑接着打分。
     // 以前装不下的直接按规则打分，规则没命中就一直没有分数，也进不了事件（放在多源确认之前，免得下一轮重复计入；2026-12-01 Burry 那条就是这样漏的）
     if (fresh.length > cfg.maxAi && cfg.aiOn && (env.AI || claudeOn(env)) && cfg.aiWaitMin > 0 && !inputs) {
-      fresh.sort((a, b) => !!b.waited - !!a.waited || (b.hits.length > 0) + (b.weight >= 1) - ((a.hits.length > 0) + (a.weight >= 1)) || (a.waited ? a.seen_at - b.seen_at : b.ts - a.ts));
+      // 三档：命中规则或高权重来源的新消息（可能要推送）最先，其次是等过的（等得久的先），其余新消息最后
+      const tier = (it) => (!it.waited && (it.hits.length > 0 || it.weight >= 1) ? 0 : it.waited ? 1 : 2);
+      fresh.sort((a, b) => tier(a) - tier(b) || (a.waited ? a.seen_at - b.seen_at : b.ts - a.ts));
       const over = fresh.splice(cfg.maxAi);
       await db.batch(over.map((it) => db.prepare("UPDATE items SET score_by = 'wait' WHERE id = ?").bind(it.id)));
       report.deferred = over.length;
