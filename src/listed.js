@@ -6,10 +6,10 @@ export const RECENT_LISTINGS = [
   { t: 'ANT', re: /anthropic/i },
 ];
 
-/** 按标题补上新上市公司的代码。tickers 是逗号分隔的字符串，补上的排在 AI 给的后面，最多 4 个 */
+/** 按标题补上新上市公司的代码。tickers 是逗号分隔的字符串，补上的排在 AI 给的后面，最多 6 个 */
 export function addListed(title, tickers) {
   const have = String(tickers || '').split(',').map((x) => x.trim()).filter(Boolean);
   const add = RECENT_LISTINGS.filter((x) => x.re.test(String(title || '')) && !have.includes(x.t)).map((x) => x.t);
   if (!add.length) return String(tickers || '');
-  return [...have, ...add].slice(0, 4).join(',');
+  return [...have, ...add].slice(0, 6).join(',');
 }
