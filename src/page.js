@@ -947,7 +947,7 @@ function offCount(){return Object.keys(state.off).length}
 function dedupe(list){var s={};return list.filter(function(i){var k=squash(cleanTitle(i.title)).slice(0,30);if(s[k])return false;s[k]=1;return true});}
 
 /* ---------- 热门股票与多空情绪：都在浏览器里按标题算，不用 AI ---------- */
-var TK=[['NVDA','Nvidia','nvidia|英伟达'],['AAPL','Apple','apple|苹果'],['MSFT','Microsoft','microsoft|微软'],['GOOGL','Alphabet','alphabet|google|谷歌'],['AMZN','Amazon','amazon|亚马逊'],
+var TK=[['NVDA','Nvidia','nvidia|英伟达'],['SPCX','SpaceX','spacex|space x|太空探索技术'],['ANT','Anthropic','anthropic'],['AAPL','Apple','apple|苹果'],['MSFT','Microsoft','microsoft|微软'],['GOOGL','Alphabet','alphabet|google|谷歌'],['AMZN','Amazon','amazon|亚马逊'],
  ['META','Meta','\\bMeta\\b|Facebook|脸书',1],['TSLA','Tesla','tesla|特斯拉'],['AVGO','Broadcom','broadcom|博通'],['AMD','AMD','\\bAMD\\b|超威半导体',1],['INTC','Intel','\\bintel\\b|英特尔'],
  ['TSM','TSMC','tsmc|台积电'],['NFLX','Netflix','netflix|奈飞|网飞'],['ORCL','Oracle','oracle|甲骨文'],['PLTR','Palantir','palantir'],['JPM','JPMorgan','jpmorgan|jp morgan|摩根大通|小摩'],
  ['GS','Goldman Sachs','goldman|高盛'],['MS','Morgan Stanley','morgan stanley|摩根士丹利|大摩'],['BAC','Bank of America','bank of america|美国银行'],['BRK','Berkshire','berkshire|伯克希尔'],
@@ -1216,7 +1216,7 @@ function evHookT(t){var h=t.hook||{};return headOf((state.lang==='zh'&&h.tr)||h.
 function evRow(t,k){var d=state.desk,tk='';(t.tickers||[]).forEach(function(x){tk+='<button class="chipb" data-tk="'+esc(x)+'" dir="ltr">$'+esc(x)+dkQ(x)+'</button>'});
   var bf=evBrief(t),one=(state.lang==='zh'?t.why_zh:t.why_en)||(bf&&state.lang==='zh'&&bf.title?bf.title.replace(/==/g,''):'')||(t.lead&&(t.title_zh!==cleanTitle(t.lead.title).slice(0,40)||state.lang!=='zh')?headOf(evTx(t.lead)):''),hr=evHeat(t);
   var seenAt=t.seen||0,lat=(t.latest||[]).slice(0,1).map(function(i){var nw=seenAt?i.ts>seenAt:state.prevSeen&&i.ts>state.prevSeen;return '<li'+(nw?' class="nw"':'')+'><time>'+dhm(i.ts)+'</time><span dir="auto">'+esc(headOf(evTx(i)))+'<small>'+esc(shortSrc(i.source))+'</small>'+evAdd(t)+'</span></li>'}).join('');
-  var w=t.wr,wl='';if(ADM&&w&&w.same&&t.state!=='published')wl='<div class="dk-wr"><b>'+T('dkWrote',dhm(w.ts))+'</b>'+(w.fresh?' · '+T('dkWrNew',w.fresh):'')+'</div>';else if(ADM&&w&&!w.same)wl='<div class="dk-wr q">'+T('dkMaybe',esc(w.title||''),dhm(w.ts))+' · '+(w.fresh?T('dkMaybeN',w.fresh):T('dkMaybe0'))+'</div>';
+  var w=t.wr,wl='';if(ADM&&w&&w.same&&t.state!=='published')wl='<div class="dk-wr"><b>'+T('dkWrote',dhm(w.ts))+'</b>'+(w.fresh?' · '+T('dkWrNew',w.fresh):'')+'</div>';else if(ADM&&w&&!w.same&&w.fu)wl='<div class="dk-wr">'+T('dkFuYes',esc(w.title||''),dhm(w.ts),w.fresh||0)+'<button class="dk-u" data-dk="fu_clear" data-rank="'+t.rank+'">'+T('dkUndo')+'</button></div>';else if(ADM&&w&&!w.same)wl='<div class="dk-wr q">'+T('dkMaybe',esc(w.title||''),dhm(w.ts))+' · '+(w.fresh?T('dkMaybeN',w.fresh):T('dkMaybe0'))+'<button class="dk-u" data-dk="fu_yes" data-rank="'+t.rank+'">'+T('dkFuY')+'</button><button class="dk-u" data-dk="fu_no" data-rank="'+t.rank+'">'+T('dkFuN')+'</button></div>';
   var sg=(t.vw?'<span class="bd-sg">'+T('sgVw',t.vw[0]+t.vw[1],t.vw[0],t.vw[1])+'</span>'+(t.vw[2]?'<span class="bd-sg bd-op">'+T(t.vw[2]>0?'sgOpU':'sgOpD')+'</span>':''):t.split?'<span class="bd-sg">'+T('sgSplit',t.split[0],t.split[1])+'</span>':'')+((t.relay||[]).length?'<span>'+T('bdRelay',t.relay.join(T('sep2')))+'</span>':'');
   var hk=t.hook?'<div class="bd-hk"><b>'+T('sgHook')+'</b><span dir="auto">'+esc(evHookT(t))+'</span></div>':'';
   var wy=evWhy(t);
@@ -1256,6 +1256,7 @@ async function dkAct(act,rank,el){var d=state.desk;
   if(act==='flt'){DK.flt=el.dataset.s;DK.more=0;render(true);return;}
   if(act==='seenb'){if(DK.eb){DK.eb.b=evCurSnap();DK.eb.c=DK.eb.b;DK.eb.la=Date.now();evSave();}render(true);return;}
   if(act==='more'){DK.more=1;render(true);return;}
+  if(act==='fu_yes'||act==='fu_no'||act==='fu_clear'){var tf=evOf(rank);if(!tf||!ADM)return;var wid=tf.wr?tf.wr.id:0;if(act==='fu_no')delete tf.wr;else if(act==='fu_clear'&&tf.wr)delete tf.wr.fu;else if(tf.wr)tf.wr.fu=1;state.dkAt=Date.now();render(true);try{await dkPost('/api/ev/act',{id:rank,act:'fu',note:act.slice(3),item:String(wid)});}catch(e){}return;}
   if(act==='how'){DK.how=DK.how?0:1;render(true);return;}
   if(act==='login'){DK.login=1;render(true);var ai=$('admIn');if(ai)ai.focus();return;}
   if(act==='login2')return admLogin(($('admIn')||{}).value);

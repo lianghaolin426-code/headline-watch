@@ -3,6 +3,7 @@
 // 两家都不行就返回 null，调用方自动退回规则判断。
 
 import { claudeText, claudeUp } from './claude.js';
+import { addListed } from './listed.js';
 
 // 每次调用都要带上这段固定提示词，它占了大部分额度，所以写得尽量短（约 400 token）。
 const SYSTEM_PROMPT = `Rate financial headlines 1-10 for a trader of US and Saudi (Tadawul) stocks who wants only eye-catching, market-moving breaking news. Headlines may be English, Chinese or Arabic; judge them alike.
@@ -180,6 +181,8 @@ export function splitTopic(row) {
     row.topic = en;
     row.topic_zh = zh;
   }
+  // 早于新上市公司对照表打过分的消息，读出来时补上代码（只对 AI 打过标签的消息，没标签的仍由页面按公司名匹配）
+  if (row && typeof row.tickers === 'string' && row.title) row.tickers = addListed(row.title, row.tickers);
   return row;
 }
 

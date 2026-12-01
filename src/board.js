@@ -298,7 +298,8 @@ export async function boardState(env, { now = Date.now() } = {}) {
   const out = { now, on: c.on, board: 1, run: { id: 0, ts: now, topics: [] }, meeting: null, picks: {}, dossiers: {}, pasted: {}, drafts: {}, written: [], follow: {}, mood: null, sources: [], next: c.auto ? nextSlot(now, c.closeSlot) : null, manual_min: c.manualMin };
   if (!c.on) return out;
   await ensureEv(env);
-  const [rows, alias, meta] = await Promise.all([recentItems(env, c, now), storyAlias(env, now).catch(() => ({})), metaGet(env, 'story_alias')]);
+  const [rows, alias, meta, fuMeta] = await Promise.all([recentItems(env, c, now), storyAlias(env, now).catch(() => ({})), metaGet(env, 'story_alias'), metaGet(env, 'ev_fu').catch(() => null)]);
+  const fuMap = fuMeta?.v || {};
   const titles = meta?.v?.titles || {};
   let evRows = await eventRows(env, now);
   const by = groupItems(rows, alias, evRows);
@@ -348,7 +349,9 @@ export async function boardState(env, { now = Date.now() } = {}) {
     if (name.startsWith('i:') && e) card.ids = [e.items[0].id];
     card.rec = snap && meeting && snap.run === meeting.id ? (snap.write ? 2 : 1) : undefined;
     const wm = matchWritten({ rank: row?.id || -1, ids: card.ids, stories: card.stories, tsl: card.tsl }, 0, wr);
-    if (wm) card.wr = wm;
+    // 用户确认过“不是后续”的，就不算写过、不往下压；确认“是后续”的照常算，页面显示确认结果
+    const fu = row && wm && !wm.same ? fuMap[row.id] : null;
+    if (wm && !(fu && fu.w === wm.id && !fu.yes)) card.wr = fu && fu.w === wm.id ? { ...wm, fu: 1 } : wm;
     if (quotes) {
       // 价格确认：相关股票今天的涨跌幅是它自己平时（约 20 个交易日涨跌幅绝对值的中位数）的 3 倍以上。
       // 正态分布下中位数约等于 0.67 个标准差，3 倍约等于业界常说的“2 个标准差”，大约每 20 个交易日出现一次
@@ -374,7 +377,8 @@ export async function boardState(env, { now = Date.now() } = {}) {
       state_ts: row?.state_ts || undefined,
       note: row?.note || undefined,
       seen: row?.seen || undefined,
-      days: row?.created && now - row.created >= 36 * H ? Math.floor((now - row.created) / (24 * H)) + 1 : undefined,
+      // 第几天：从最早一条报道算（和“最早报道”时间一致），窗口外的更早报道用事件第一次上榜的时间代替
+      days: (() => { const f = Math.min(card.first || now, row?.created || now); return now - f >= 36 * H ? Math.floor((now - f) / (24 * H)) + 1 : undefined; })(),
       fresh: row?.seen ? card.tsl.filter((t) => t > row.seen).length : undefined,
     });
     // 最早报道时间：48 小时窗口里最早那条；事件更早就已上榜的（窗口外的消息已不在手上），用它第一次上榜的时间
@@ -584,6 +588,17 @@ export async function evAct(env, { id, act, state, note = '', item, snap = null,
     list = on ? [...list, iid].slice(-60) : list.filter((x) => x !== iid);
     await metaSet(env, key, list, now);
     return { ok: true, on };
+  }
+  if (act === 'fu') {
+    // “可能是已写稿件的后续”的确认：note = yes（是后续）/ no（不是）/ clear（撤销），item = 已写记录的编号
+    const wid = Number(item) || 0;
+    const cur = (await metaGet(env, 'ev_fu'))?.v || {};
+    if (note === 'clear') delete cur[row.id];
+    else if ((note === 'yes' || note === 'no') && wid) cur[row.id] = { w: wid, yes: note === 'yes' };
+    else return { ok: false, error: 'bad_act' };
+    await metaSet(env, 'ev_fu', cur, now);
+    await log('fu_' + note, String(wid));
+    return { ok: true };
   }
   if (act === 'seen') {
     await env.DB.prepare('UPDATE events SET seen = ? WHERE id = ?').bind(now, row.id).run();

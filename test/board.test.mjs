@@ -234,3 +234,34 @@ test('quotes: previous close and typical daily move from a month of closes; pre 
   assert.equal(usExtended(Date.UTC(2026, 10, 25, 16, 0)), ''); // 盘中
   assert.equal(usExtended(Date.UTC(2026, 10, 28, 12, 0)), ''); // 周六
 });
+
+test('board: "maybe a follow-up of something written" can be confirmed or rejected, and the event first-report time is shown', async () => {
+  _resetEv();
+  _resetAlias();
+  const DB = d1();
+  const env = { DB };
+  seed(DB, [
+    item('f1', '美联储12月或暂停降息', 30, { score: 8 }),
+    item('f2', '美联储12月或暂停降息', 3, { source: 'Reuters', score: 8 }),
+    item('f3', '美联储12月或暂停降息', 1, { source: 'WSJ', score: 7 }),
+  ]);
+  await boardState(env, { now: NOW }); // 先建表
+  // 别的选题会写过的一篇，消息有重合：系统猜“可能是后续”
+  DB.raw.prepare('INSERT INTO desk_written (ts, title, run_id, rank, ids, stories) VALUES (?, ?, ?, ?, ?, ?)').run(NOW - 2 * H, '美联储暂停', 9, 9, JSON.stringify(['f1', 'f2']), '[]');
+  let t = (await boardState(env, { now: NOW + 1000 })).run.topics[0];
+  assert.equal(t.first, NOW - 30 * H);
+  assert.equal(t.days, undefined); // 30 小时还不到 36 小时
+  assert.equal(t.wr.same, false);
+  const w0 = t.w;
+  assert.equal((await evAct(env, { id: t.rank, act: 'fu', note: 'no', item: t.wr.id, now: NOW })).ok, true);
+  t = (await boardState(env, { now: NOW + 2000 })).run.topics[0];
+  assert.equal(t.wr, undefined);
+  assert.ok(t.w > w0); // 不再因为“写过”往下压
+  await evAct(env, { id: t.rank, act: 'fu', note: 'yes', item: (await boardState(env, { now: NOW + 2500 })).written[0].id, now: NOW });
+  t = (await boardState(env, { now: NOW + 3000 })).run.topics[0];
+  assert.equal(t.wr.fu, 1);
+  await evAct(env, { id: t.rank, act: 'fu', note: 'clear', item: 0, now: NOW });
+  t = (await boardState(env, { now: NOW + 4000 })).run.topics[0];
+  assert.equal(t.wr.fu, undefined);
+  assert.equal((await evAct(env, { id: t.rank, act: 'fu', note: 'maybe', item: 1 })).ok, false);
+});
