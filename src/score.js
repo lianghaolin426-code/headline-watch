@@ -297,7 +297,7 @@ export async function aiScores(env, items, { tags = false, topics = [], stories 
     // 已有话题放在用户消息开头（不放进系统提示词，免得每次变动都让提示词缓存失效）
     const known =
       (tags && topics.length ? `Known topics: ${topics.join('; ')}\n` : '') + (tags && stories.length ? `Open stories: ${stories.map((t, k) => `S${k + 1} ${t}`).join('; ')}\n` : '');
-    const res = await claudeText(env, { system: tags ? SYSTEM_PROMPT + '\n' + ECHO_FORMAT : system, user: (known ? known + '\n' : '') + list, maxTokens: 100 + items.length * (tags ? 115 : 24), kind: 'score' });
+    const res = await claudeText(env, { system: tags ? SYSTEM_PROMPT + '\n' + ECHO_FORMAT : system, user: (known ? known + '\n' : '') + list, maxTokens: 100 + items.length * (tags ? 135 : 24), kind: 'score' });
     const out = res && finish(res.text, { prompt: res.usage.input, completion: res.usage.output }, 'claude');
     if (out) return out;
   }
