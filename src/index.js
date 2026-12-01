@@ -184,6 +184,13 @@ async function scoreItems(env, cfg, list, report) {
   });
   const updates = [];
   for (const it of list) {
+    // AI 这轮回复了、但漏了这一条（编号对不上被丢掉，或一轮装不下）：第一次先记为 wait，下一轮再给 AI 一次机会；
+    // 第二次还没分才按规则。以前直接按规则，规则没命中就永远没有分数（2026-12-01 查到 48 小时里有 160 条）
+    if (it.score == null && cfg.retryMissing && scores && !it.waited) {
+      updates.push(env.DB.prepare("UPDATE items SET score_by = 'wait' WHERE id = ?").bind(it.id));
+      it.deferred = true;
+      continue;
+    }
     if (it.score == null) {
       it.score = it.hits.length || it.weight >= 1 ? ruleScore(it, cfg) : 0;
       it.scoreBy = 'rule';
@@ -910,7 +917,12 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     }
     const bumps = await findConfirmations(env, cfg, fresh, now);
     if (cfg.onlyNew.size) await dropKnown(env, cfg, fresh, report, now);
-    if (fresh.length) await scoreItems(env, cfg, fresh, report);
+    if (fresh.length) {
+      const retry = cfg.aiOn && (env.AI || claudeOn(env)) && cfg.aiWaitMin > 0 && !inputs;
+      await scoreItems(env, { ...cfg, retryMissing: retry }, fresh, report);
+      // 留到下一轮再打分的，这一轮不做去重和推送
+      for (let k = fresh.length - 1; k >= 0; k--) if (fresh[k].deferred) fresh.splice(k, 1);
+    }
     // 同一件事只推一次、看板只显示一条：已有更早的重要快讯（或本轮更早的一条）时，记为它的重复
     const heads = new Set();
     for (const it of [...fresh].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1))) {
