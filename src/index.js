@@ -1031,7 +1031,8 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
   }
 
   // 读取额度快用完时，后台可选的活（翻译、简报、统计）少做或不做
-  const level = inputs ? 'ok' : (await budget(env, now)).level;
+  // 读取或写入额度哪个更紧张就按哪个来（写入快满时也要少做后台可选的活）
+  const level = inputs ? 'ok' : (await budget(env, now)).jobLevel;
   report.budget = level;
   const scoredHigh = fresh.some((it) => it.score >= cfg.trMin);
 

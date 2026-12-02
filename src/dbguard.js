@@ -162,7 +162,10 @@ export async function flushReads(env, { force = false, now = Date.now() } = {}) 
       return;
     }
   }
-  if (S.budget && S.budget.day === day) S.budget.rows += snap.reduce((s, x) => s + x[1], 0);
+  if (S.budget && S.budget.day === day) {
+    S.budget.rows += snap.reduce((s, x) => s + x[1], 0);
+    S.budget.writes = (S.budget.writes || 0) + snap.reduce((s, x) => s + x[3], 0);
+  }
   await flushSql(raw, now);
 }
 
@@ -176,19 +179,28 @@ export async function budget(env, now = Date.now()) {
   const day = today(now);
   if (!S.budget || S.budget.day !== day || now - S.budget.at > 60_000) {
     let rows = S.budget?.day === day ? S.budget.rows : 0;
+    let writes = S.budget?.day === day ? S.budget.writes || 0 : 0;
     if (!dbBlocked(now)) {
       try {
-        const r = await raw.prepare('SELECT SUM(rows) AS r FROM d1_reads WHERE day = ?').bind(day).all();
+        const r = await raw.prepare('SELECT SUM(rows) AS r, SUM(writes) AS w FROM d1_reads WHERE day = ?').bind(day).all();
         rows = r.results?.[0]?.r || 0;
+        writes = r.results?.[0]?.w || 0;
       } catch {}
     }
-    S.budget = { day, at: now, rows };
+    S.budget = { day, at: now, rows, writes };
   }
   const limit = Number(env.D1_DAILY_READ_LIMIT || DAILY_LIMIT);
   const rows = S.budget.rows + S.pending.web + S.pending.cron;
   const pct = rows / limit;
   const level = dbBlocked(now) ? 'blocked' : pct >= 0.85 ? 'critical' : pct >= 0.6 ? 'save' : pct >= 0.4 ? 'slow' : 'ok';
-  return { day, rows, limit, pct: Math.round(pct * 1000) / 10, level };
+  // 写入额度（每天 10 万行）：快用完时，后台可选的活（翻译、简报、看板、事件合并等）少做或不做，把额度留给抓取和打分，
+  // 免得当天新快讯存不进去。网页刷新只读不写，不受这一档影响。
+  const writes = (S.budget.writes || 0) + S.writes.web + S.writes.cron;
+  const wpct = writes / Number(env.D1_DAILY_WRITE_LIMIT || DAILY_WRITE_LIMIT);
+  const wlevel = wpct >= 0.85 ? 'critical' : wpct >= 0.7 ? 'save' : 'ok';
+  const rank = { ok: 0, slow: 1, save: 2, critical: 3, blocked: 4 };
+  const jobLevel = rank[wlevel] > rank[level] ? wlevel : level;
+  return { day, rows, limit, pct: Math.round(pct * 1000) / 10, level, writes, wpct: Math.round(wpct * 1000) / 10, wlevel, jobLevel };
 }
 
 /** 各档的网页刷新间隔（秒）和缓存倍数 */
