@@ -118,3 +118,11 @@ test('deskPaste stores pasted text without calling the model', async () => {
   assert.equal((await deskPaste(env, { run: 1, rank: 1, drop: 0, now: NOW })).n, 0);
   assert.equal(calls.length, 0);
 });
+
+test('snapTitle flags titles stuck on one moment of the price', async () => {
+  const { snapTitle } = await import('../src/events.js');
+  assert.equal(snapTitle('Cerebras盘前大涨15%'), true);
+  assert.equal(snapTitle('Cerebras soars 19% premarket'), true);
+  assert.equal(snapTitle('Cerebras联手英伟达股价大涨'), false);
+  assert.equal(snapTitle('黄仁勋复任英伟达CEO'), false);
+});

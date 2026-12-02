@@ -35,10 +35,12 @@ When unsure, keep them apart.
 
 Put an action and ALL of its responses in ONE group, not several: if a tariff plan drew protests from four countries, that is one group of five or more lines, not pairs. Before answering, check each group: could one newspaper article with one headline cover every line in it? If not, split it or drop the odd line.
 
-Second job, display titles. Lines whose number is followed by * are new. For each of them write a short display title an editor can scan in a list: "zh" in Simplified Chinese, at most 16 characters, a complete phrase that says who did what (never cut off mid-word, no trailing punctuation); "en" in English, at most 9 words, headline style. Base them on the name and the sample headline only; add no facts.
+Second job, display titles. Lines whose number is followed by * need a display title (new events, or events whose old title went stale). For each of them write a short display title an editor can scan in a list: "zh" in Simplified Chinese, at most 16 characters, a complete phrase that says who did what (never cut off mid-word, no trailing punctuation); "en" in English, at most 9 words, headline style. Base them on the name and the sample headline only; add no facts. Name the event, not one moment of its price: no trading-session words (盘前, 盘后, 盘中, premarket, after-hours) and no exact percentages or prices; when the sample gives the cause of a price move, put the cause in ("Cerebras联手英伟达股价大涨" / "Cerebras soars on Nvidia inference deal", not "Cerebras盘前大涨15%").
 
 Reply with JSON only: {"groups": [[numbers of one event], ...], "titles": [[number, "zh title", "English title"], ...]}. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
 
+/** 标题里带着某个交易时段或具体涨跌幅，说的是一时的行情而不是这件事 */
+export const snapTitle = (t) => /盘前|盘后|盘中|\d+(\.\d+)?%|pre-?market|after-?hours/i.test(String(t || ''));
 const squash = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const topicKey = (t) => String(t || '').split('|')[0].trim().toLowerCase();
 const tickerSet = (t) => new Set(String(t || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean));
@@ -225,6 +227,8 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   const fresh = list.filter((s) => !seen[s.name]);
   const untitled = new Set(fresh.map((s) => s.name));
   for (const s of list) if (untitled.size < 15 && !titles[s.name]) untitled.add(s.name);
+  // 标题还停在某一刻的行情（"盘前大涨15%"）、之后又来了新消息的，按现在的样例标题重起一次
+  for (const s of list) if (untitled.size < 15 && snapTitle(titles[s.name]?.zh || s.name) && s.last > (titles[s.name]?.at || 0) + 2 * H && now - (titles[s.name]?.at || 0) > 6 * H) untitled.add(s.name);
   const need = untitled.size - fresh.length; // 没有新事件但还有没起标题的旧事件，也看一遍
   if (list.length < 2 || (!fresh.length && !need && !force)) return { ok: true, list: list.length, fresh: 0, merges: [], moved: 0 };
   if (!claudeUp(env)) return { ok: false, error: 'claude_down', list: list.length, fresh: fresh.length };
