@@ -43,22 +43,47 @@ export function noteDbError(e, now = Date.now()) {
   }
 }
 
+// 写入行数按语句分类累计（语句开头一段做标签），每 10 分钟并进 meta 表 'writes_sql:日期'，/api/status 的 d1.top_writes 显示前几名。
+// 用来找出谁在吃写入额度（2026-12-01 写入到了 8.5 万行，接近每天 10 万行的上限）。
+const WSQL = new Map();
+let wsqlFlushed = 0;
+const sqlLabel = (sql) => String(sql || '?').replace(/\s+/g, ' ').trim().slice(0, 70);
+function noteSql(sql, n) {
+  const k = sqlLabel(sql);
+  WSQL.set(k, (WSQL.get(k) || 0) + n);
+}
+async function flushSql(raw, now) {
+  if (!WSQL.size || now - wsqlFlushed < 10 * 60_000) return;
+  wsqlFlushed = now;
+  const key = 'writes_sql:' + today(now);
+  const add = Object.fromEntries(WSQL);
+  WSQL.clear();
+  try {
+    const row = (await raw.prepare('SELECT v FROM meta WHERE k = ?').bind(key).all()).results?.[0];
+    const cur = row ? JSON.parse(row.v) : {};
+    for (const [k, n] of Object.entries(add)) cur[k] = (cur[k] || 0) + n;
+    await raw.prepare('INSERT INTO meta (k, v, updated) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated = excluded.updated').bind(key, JSON.stringify(cur), now).run();
+  } catch {}
+}
+
 /** 包一层 env.DB：每条查询的 rows_read 记到本实例的计数里 */
 export function guard(env, kind) {
   if (!env.DB || env.DB.__guarded) return env;
   const raw = env.DB;
-  const add = (meta) => {
+  const add = (meta, sql) => {
     S.pending[kind] += meta?.rows_read || 0;
     S.writes[kind] += meta?.rows_written || 0;
     S.queries[kind]++;
+    if (meta?.rows_written) noteSql(sql, meta.rows_written);
   };
-  const wrap = (st) => ({
+  const wrap = (st, sql) => ({
     __st: st,
-    bind: (...a) => wrap(st.bind(...a)),
+    __sql: sql,
+    bind: (...a) => wrap(st.bind(...a), sql),
     async all() {
       try {
         const r = await st.all();
-        add(r.meta);
+        add(r.meta, sql);
         return r;
       } catch (e) {
         noteDbError(e);
@@ -68,7 +93,7 @@ export function guard(env, kind) {
     async run() {
       try {
         const r = await st.run();
-        add(r.meta);
+        add(r.meta, sql);
         return r;
       } catch (e) {
         noteDbError(e);
@@ -88,11 +113,11 @@ export function guard(env, kind) {
   const db = {
     __guarded: true,
     __raw: raw,
-    prepare: (sql) => wrap(raw.prepare(sql)),
+    prepare: (sql) => wrap(raw.prepare(sql), sql),
     async batch(list) {
       try {
         const r = await raw.batch(list.map((s) => s.__st || s));
-        r.forEach((x) => add(x.meta));
+        r.forEach((x, i) => add(x.meta, list[i]?.__sql));
         return r;
       } catch (e) {
         noteDbError(e);
@@ -138,6 +163,7 @@ export async function flushReads(env, { force = false, now = Date.now() } = {}) 
     }
   }
   if (S.budget && S.budget.day === day) S.budget.rows += snap.reduce((s, x) => s + x[1], 0);
+  await flushSql(raw, now);
 }
 
 /**
@@ -234,7 +260,14 @@ export async function readsStatus(env, now = Date.now()) {
   }
   // 写入量（今天，已记账的部分；最多差一分钟）
   const writes = days.filter((d) => d.day === b.day).reduce((n, d) => n + (d.writes || 0), 0);
-  return { ...b, writes, writes_limit: DAILY_WRITE_LIMIT, writes_pct: Math.round((writes / DAILY_WRITE_LIMIT) * 1000) / 10, blocked_until: S.blockedUntil || null, last_error: S.lastError || null, days };
+  let top_writes = null;
+  if (!dbBlocked(now)) {
+    try {
+      const row = (await (env.__raw || env.DB).prepare('SELECT v FROM meta WHERE k = ?').bind('writes_sql:' + b.day).all()).results?.[0];
+      if (row) top_writes = Object.entries(JSON.parse(row.v)).sort((x, y) => y[1] - x[1]).slice(0, 15);
+    } catch {}
+  }
+  return { ...b, top_writes, writes, writes_limit: DAILY_WRITE_LIMIT, writes_pct: Math.round((writes / DAILY_WRITE_LIMIT) * 1000) / 10, blocked_until: S.blockedUntil || null, last_error: S.lastError || null, days };
 }
 
 /**
