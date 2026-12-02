@@ -180,10 +180,16 @@ export function eventCard(name, items, gts, now) {
   const bears = vs.filter((i) => i.dir < 0).length;
   // 试行（2026-11-29）：这件事挂了 2 条以上有明确方向的机构观点才出标签；消息方向取 6 分以上的非观点消息。
   const nws = its.filter((i) => i.kind !== 'v' && (i.score || 0) >= 6);
+  // 说话的人本身就是新闻主角（如特朗普表态、公司自己的公告）时，他的话不算“机构观点”：只算新闻里没出现过的第三方（2026-12-02 线上观察后加）
+  const newsTxt = its.filter((i) => i.kind !== 'v').map((i) => String(i.title || '')).join(' ').toLowerCase();
+  const names = (i) => String(realWho(i.who, i.source) || '').split('|').flatMap((n) => [n.trim(), n.trim().split(/\s+/).pop()]).filter((n) => n.length >= 2 && !(/^[a-z]+$/i.test(n) && n.length < 4));
+  const third = vs.filter((i) => !names(i).some((n) => newsTxt.includes(n.toLowerCase())));
+  const tb = third.filter((i) => i.dir > 0).length;
+  const tr = third.filter((i) => i.dir < 0).length;
   const nUp = nws.filter((i) => i.dir > 0).length;
   const nDn = nws.filter((i) => i.dir < 0).length;
   const lean = (u, d) => (u + d && u / (u + d) >= 0.67 ? 1 : u + d && d / (u + d) >= 0.67 ? -1 : 0);
-  const vl = lean(bulls, bears);
+  const vl = lean(tb, tr);
   const nd = lean(nUp, nDn);
   const hooks = its.filter((i) => (i.hook || 0) >= 2).sort((a, b) => (b.hook || 0) - (a.hook || 0));
   const confirms = Math.max(0, ...its.map((i) => i.confirms || 0));
@@ -208,7 +214,7 @@ export function eventCard(name, items, gts, now) {
     latest: its.slice(0, 3).map(lite),
     views: vs.slice(0, 6).map((i) => ({ who: realWho(i.who, i.source), t: clean(i.title).slice(0, 120), dir: i.dir || 0, id: i.id, url: i.url || undefined })),
     split: bulls && bears ? [bulls, bears] : undefined,
-    vw: bulls + bears >= 2 ? [bulls, bears, vl && nd && vl !== nd ? nd : 0] : undefined,
+    vw: tb + tr >= 2 ? [tb, tr, vl && nd && vl !== nd ? nd : 0] : undefined,
     hook: hooks.length ? { n: hooks[0].hook, t: clean(hooks[0].title).slice(0, 140), tr: hooks[0].tr_lang === 'zh' ? clean(hooks[0].title_tr).slice(0, 140) : '', id: hooks[0].id } : undefined,
     tsl: its.map((i) => i.ts),
     ids: its.map((i) => i.id),

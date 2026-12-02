@@ -92,6 +92,13 @@ test('eventCard counts relays once, finds split views; weigh explains the rankin
   const buy = [its[3], { ...its[4], dir: 1 }];
   assert.deepEqual(eventCard('S', bad.concat(buy), its.map((i) => i.ts), NOW).vw, [2, 0, -1]); // 消息偏坏，机构偏多
   assert.equal(eventCard('S', bad.concat(buy[0]), its.map((i) => i.ts), NOW).vw, undefined); // 只有 1 条观点不出标签
+  // 新闻主角自己的表态不算机构观点
+  const tr = [
+    item('n1', 'T', 5, { source: 'Reuters', title: 'Trump says US not seeking deal with Iran', score: 8, dir: 1 }),
+    item('v1', 'T', 4, { source: 'CNBC', title: 'Trump: no deal with Iran', kind: 'v', who: 'Donald Trump|特朗普', dir: -1, pick: 7 }),
+    item('v2', 'T', 3, { source: 'CNBC', title: 'Trump: Iran has not delivered', kind: 'v', who: 'Donald Trump|特朗普', dir: -1, pick: 7 }),
+  ];
+  assert.equal(eventCard('T', tr, tr.map((i) => i.ts), NOW).vw, undefined);
   assert.deepEqual(c.tickers, ['NVDA']);
   assert.equal(c.market, 'US');
   assert.equal(c.latest[0].id, 'e');
