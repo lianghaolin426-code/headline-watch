@@ -111,14 +111,38 @@ export async function claudeText(env, { system, user, maxTokens, kind = 'score',
 const USAGE_TABLE =
   'CREATE TABLE IF NOT EXISTS claude_usage (day TEXT NOT NULL, kind TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind))';
 
-async function recordUsage(env, kind, u) {
+// 打分、翻译、文章比对这些便宜又频繁的调用：用量先在内存里攒着，每轮结束合成一次写入（flushUsage），
+// 以前每调一次就写一行，一天几千次写入。写简报、选题、初稿这些有每日花费上限的照旧立刻记账，上限才准。
+const DEFER = new Set(['score', 'translate', 'relate']);
+const PENDING = new Map(); // "day|kind" → { calls, input, output }
+
+export async function flushUsage(env) {
+  if (!env?.DB || !PENDING.size) return;
+  const list = [...PENDING.entries()];
+  PENDING.clear();
+  for (const [k, u] of list) {
+    const [day, kind] = k.split('|');
+    await recordUsage(env, kind, u, day, true);
+  }
+}
+
+async function recordUsage(env, kind, u, day = new Date().toISOString().slice(0, 10), now = false) {
   if (!env.DB) return;
+  if (!now && DEFER.has(kind)) {
+    const k = day + '|' + kind;
+    const p = PENDING.get(k) || { calls: 0, input: 0, output: 0 };
+    p.calls += u.calls || 1;
+    p.input += u.input;
+    p.output += u.output;
+    PENDING.set(k, p);
+    return;
+  }
   const put = () =>
     env.DB.prepare(
-      `INSERT INTO claude_usage (day, kind, calls, input_tokens, output_tokens) VALUES (?, ?, 1, ?, ?)
-       ON CONFLICT(day, kind) DO UPDATE SET calls = calls + 1, input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`
+      `INSERT INTO claude_usage (day, kind, calls, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(day, kind) DO UPDATE SET calls = calls + excluded.calls, input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`
     )
-      .bind(new Date().toISOString().slice(0, 10), kind, u.input, u.output)
+      .bind(day, kind, u.calls || 1, u.input, u.output)
       .run();
   try {
     await put();

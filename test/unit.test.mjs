@@ -276,8 +276,13 @@ test('Claude translation saves what it can and hands the rest to the fallback', 
   const n = await translatePending({ DB, CLAUDE_CLIENT: client }, { provider: 'claude', fallback: 'mymemory', fetcher });
   assert.equal(n, 3);
   assert.deepEqual(saved.map((a) => [a[3], a[0], a[2]]).sort(), [['a', '美联储意外降息', 'zh'], ['b', '英伟达股价暴跌8%', 'zh'], ['c', 'Fed unexpectedly cuts rates', 'en']]);
-  assert.equal(usage.length, 2);
+  // 翻译的用量先攒在内存里，每轮结束合成一次写入：两次调用 → 一行，calls = 2
+  assert.equal(usage.length, 0);
+  const { flushUsage } = await import('../src/claude.js');
+  await flushUsage({ DB });
+  assert.equal(usage.length, 1);
   assert.equal(usage[0][1], 'translate');
+  assert.equal(usage[0][2], 2);
 });
 
 test('echoed rows: swapped numbers are put back, unknown rows dropped', async () => {

@@ -40,7 +40,7 @@ function envWith(db, sources) {
   return { DB: db, SOURCES: JSON.stringify(sources), AI_SCORING: 'false', TRANSLATE: 'false', BRIEFS: 'false', CROSS_LANGUAGE: 'false' };
 }
 
-test('source_state is written only when the feed changed, or every 10 minutes', async () => {
+test('source_state is written at most every 10 minutes; new items still come in once', async () => {
   const { runOnce } = await import('../src/index.js');
   const db = d1();
   let feed = ['a', 'b'];
@@ -53,14 +53,19 @@ test('source_state is written only when the feed changed, or every 10 minutes', 
   await runOnce(env, { now: T + 60_000, notify: false }); // 一模一样
   await runOnce(env, { now: T + 120_000, notify: false });
   assert.equal(writes(), 1);
-  feed = ['c', 'a', 'b']; // 有新条目
+  feed = ['c', 'a', 'b']; // 有新条目：照常入库，但状态不急着写
   const r = await runOnce(env, { now: T + 180_000, notify: false });
   assert.equal(r.inserted, 1);
+  assert.equal(writes(), 1);
+  const items = () => db.log.filter((s) => /INSERT OR IGNORE INTO items/.test(s)).length;
+  const before = items();
+  await runOnce(env, { now: T + 240_000, notify: false }); // 本实例记得上一轮的 id，不再重复 INSERT
+  assert.equal(items(), before);
+  await runOnce(env, { now: T + 11 * 60_000, notify: false }); // 已过 10 分钟
   assert.equal(writes(), 2);
-  await runOnce(env, { now: T + 180_000 + 11 * 60_000, notify: false }); // 没变化，但已过 10 分钟
-  assert.equal(writes(), 3);
   const st = db.raw.prepare('SELECT * FROM source_state').get();
-  assert.equal(st.last_ok, T + 180_000 + 11 * 60_000);
+  assert.equal(st.last_ok, T + 11 * 60_000);
+  assert.deepEqual(JSON.parse(st.last_ids).sort(), ['a', 'b', 'c'].map((x) => st.last_ids.match(new RegExp('"([^"]*' + x + ')"'))[1]).sort());
 });
 
 test('a source failing for over 30 minutes is retried every 10 minutes, and the same error is not rewritten', async () => {
@@ -89,30 +94,38 @@ test('a source failing for over 30 minutes is retried every 10 minutes, and the 
   assert.equal(calls, 1); // 恢复后回到每分钟
 });
 
-test('vector cache: later reads only fetch new rows and still return the full window', async () => {
-  const { recentVecs, _vecCache } = await import('../src/index.js');
+test('vector cache: one row per batch, later reads only fetch new rows and still return the full window', async () => {
+  const { recentVecs, saveVecs, _vecCache } = await import('../src/index.js');
   const V = _vecCache();
   V.rows.clear();
   V.from = Infinity;
   V.max = 0;
   const db = d1();
   const T = Date.UTC(2026, 10, 25, 3, 0);
-  const put = (id, ts) => db.raw.prepare('INSERT INTO vecs (id, ts, zh, v) VALUES (?, ?, 0, ?)').run(id, ts, new Uint8Array([1, 2, 3]));
-  put('old', T - 3 * 3_600_000);
-  put('a', T - 60 * 60_000);
-  put('b', T - 30 * 60_000);
   const env = { DB: db };
+  const v = (n) => Int8Array.from([n, n, n]);
+  await saveVecs(env, [{ id: 'old', zh: false, vec: v(1) }], T - 3 * 3_600_000);
+  await saveVecs(env, [{ id: 'a', zh: true, vec: v(2) }, { id: 'b', zh: false, vec: v(3) }], T - 30 * 60_000);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM vecpack').get().n, 2); // 每批一行
+  V.rows.clear();
+  V.from = Infinity;
+  V.max = 0;
   let rows = await recentVecs(env, T - 2 * 3_600_000, T);
   assert.deepEqual(rows.map((r) => r.id).sort(), ['a', 'b']);
-  put('c', T + 30_000);
+  assert.deepEqual([...rows.find((r) => r.id === 'b').v], [3, 3, 3]);
+  assert.equal(rows.find((r) => r.id === 'a').zh, 1);
+  // 旧表里切换前的向量也读得到
+  db.raw.prepare('INSERT INTO vecs (id, ts, zh, v) VALUES (?, ?, 0, ?)').run('legacy', T - 60 * 60_000, new Uint8Array([9, 9, 9]));
+  V.from = Infinity;
+  rows = await recentVecs(env, T - 2 * 3_600_000, T);
+  assert.ok(rows.some((r) => r.id === 'legacy'));
+  await saveVecs(env, [{ id: 'c', zh: false, vec: v(4) }], T + 30_000);
   const before = db.log.length;
   rows = await recentVecs(env, T + 60_000 - 2 * 3_600_000, T + 60_000);
-  assert.deepEqual(rows.map((r) => r.id).sort(), ['a', 'b', 'c']);
-  const q = db.log.slice(before);
-  assert.equal(q.length, 1);
-  // 6 小时窗口超出了缓存覆盖范围：整段重读
+  assert.ok(['a', 'b', 'c'].every((id) => rows.some((r) => r.id === id)));
+  assert.equal(db.log.length - before, 1);
   rows = await recentVecs(env, T - 6 * 3_600_000, T + 120_000);
-  assert.deepEqual(rows.map((r) => r.id).sort(), ['a', 'b', 'c', 'old']);
+  assert.ok(rows.some((r) => r.id === 'old'));
 });
 
 test('briefs endpoint answers "same" when the client already has this version', async () => {

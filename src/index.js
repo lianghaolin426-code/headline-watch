@@ -4,7 +4,7 @@
 import { parseTelegram, parseFeed } from './parse.js';
 import { matchItem, parseKeywords, maxAmountBillions } from './filter.js';
 import { aiScores, routinePenalty, splitTopic } from './score.js';
-import { CLAUDE_MODEL, claudeText, claudeOn, claudeUp, claudeState, claudeUsage, claudeUsd } from './claude.js';
+import { CLAUDE_MODEL, claudeText, claudeOn, claudeUp, claudeState, claudeUsage, claudeUsd, flushUsage } from './claude.js';
 import { parseCnJson, parseHtmlList } from './cnfeeds.js';
 import { embed, pack, unpack, cos, isZh } from './embed.js';
 import { tokens, tokensMixed, sameStory, confirmBoost, idfWeights } from './similar.js';
@@ -311,13 +311,36 @@ async function findConfirmations(env, cfg, fresh, now) {
   return [...bumped.values()];
 }
 
+// 各个源上一轮抓到的条目 id（本实例内存；数据库 source_state.last_ids 每 10 分钟才更新一次）
+const LAST_IDS = new Map();
+
 // 标题向量在本实例内存里留一份（向量写进去就不会再变，缓存不会过期）：
 // 以前每分钟把最近 2 小时的向量全读一遍（约 250 行），来新文章时还要读 6 小时的（上千行）；现在只读上次之后新增的几行。
 // 实例被回收后第一次运行会整段重读，结果完全一样。
+// 存储：每轮新求的向量合成一行写进 vecpack（2026-12-02 起；以前每条一行的 vecs 表写入量太大，见 dbguard.js v16）。
 const VEC = { rows: new Map(), from: Infinity, max: 0 };
 function vecRemember(id, ts, zh, v) {
   VEC.rows.set(id, { id, ts, zh: zh ? 1 : 0, v });
   if (ts > VEC.max) VEC.max = ts;
+}
+/** 把这一批向量存成一行：[{id, zh, vec}] */
+export async function saveVecs(env, list, now = Date.now()) {
+  if (!list.length) return;
+  const dim = list[0].vec.length;
+  const buf = new Int8Array(dim * list.length);
+  list.forEach((x, i) => buf.set(x.vec.subarray(0, dim), i * dim));
+  const k = now * 1000 + Math.floor(Math.random() * 1000);
+  await env.DB.prepare('INSERT OR IGNORE INTO vecpack (k, ids, zh, v) VALUES (?, ?, ?, ?)')
+    .bind(k, JSON.stringify(list.map((x) => x.id)), list.map((x) => (x.zh ? '1' : '0')).join(''), new Uint8Array(buf.buffer))
+    .run();
+  for (const x of list) vecRemember(x.id, now, x.zh, x.vec);
+}
+function unpackRow(r) {
+  const ids = JSON.parse(r.ids || '[]');
+  const all = unpack(r.v);
+  const dim = ids.length ? Math.floor(all.length / ids.length) : 0;
+  const ts = Math.floor(r.k / 1000);
+  return ids.map((id, i) => ({ id, ts, zh: r.zh[i] === '1' ? 1 : 0, v: all.subarray(i * dim, (i + 1) * dim) }));
 }
 /** 最近（ts > since）的全部向量：[{id, ts, zh, v}] */
 export async function recentVecs(env, since, now = Date.now()) {
@@ -326,9 +349,16 @@ export async function recentVecs(env, since, now = Date.now()) {
   // 缓存覆盖不到这么早，或者太久没更新：整段读；否则只读新增的（往前多读 3 分钟，防止别的实例同时写入的漏掉）
   const full = since < VEC.from || now - VEC.max > 30 * 60_000;
   const from = full ? since : Math.max(since, VEC.max - 3 * 60_000);
-  const rows = (await env.DB.prepare('SELECT id, ts, zh, v FROM vecs WHERE ts > ?').bind(from).all()).results;
-  for (const r of rows) if (!VEC.rows.has(r.id)) vecRemember(r.id, r.ts, r.zh, unpack(r.v));
-  if (full) VEC.from = since;
+  const rows = (await env.DB.prepare('SELECT k, ids, zh, v FROM vecpack WHERE k > ?').bind(from * 1000).all()).results;
+  for (const r of rows) for (const x of unpackRow(r)) if (!VEC.rows.has(x.id)) vecRemember(x.id, x.ts, x.zh, x.v);
+  if (full) {
+    // 过渡：旧的 vecs 表里还有切换前 6 小时的向量（每小时清理，6 小时后就空了，之后这条查询几乎不读数据）
+    try {
+      const old = (await env.DB.prepare('SELECT id, ts, zh, v FROM vecs WHERE ts > ?').bind(since).all()).results;
+      for (const r of old) if (!VEC.rows.has(r.id)) vecRemember(r.id, r.ts, r.zh, unpack(r.v));
+    } catch {}
+    VEC.from = since;
+  }
   if (now > VEC.max) VEC.max = Math.max(VEC.max, now - 60_000);
   return [...VEC.rows.values()].filter((r) => r.ts > since);
 }
@@ -409,7 +439,7 @@ async function dropKnown(env, cfg, fresh, report, now) {
   }
   report.onlyNewBy = verdict ? 'ai' : 'rules';
   if (drop.length) {
-    await env.DB.batch(drop.flatMap(([f]) => [env.DB.prepare('DELETE FROM items WHERE id = ?').bind(f.id), env.DB.prepare('DELETE FROM vecs WHERE id = ?').bind(f.id)]));
+    await env.DB.batch(drop.flatMap(([f]) => [env.DB.prepare('DELETE FROM items WHERE id = ?').bind(f.id)]));
     const gone = new Set(drop.map(([f]) => f));
     for (let k = fresh.length - 1; k >= 0; k--) if (gone.has(fresh[k])) fresh.splice(k, 1);
     report.inserted -= drop.length;
@@ -441,16 +471,13 @@ async function crossLanguage(env, cfg, fresh, now) {
   if (!cfg.xlangOn || !fresh.length) return;
   const vecs = await embed(env, fresh.map((f) => f.title));
   if (!vecs) return;
-  const stmts = [];
   fresh.forEach((f, i) => {
     f.vec = pack(vecs[i]);
     f.zh = isZh(f.title);
-    stmts.push(env.DB.prepare('INSERT OR REPLACE INTO vecs (id, ts, zh, v) VALUES (?, ?, ?, ?)').bind(f.id, now, f.zh ? 1 : 0, new Uint8Array(f.vec.buffer)));
   });
-  await env.DB.batch(stmts);
   const freshIds = new Set(fresh.map((f) => f.id));
   const rows = (await recentVecs(env, now - 2 * 3_600_000, now)).filter((r) => !freshIds.has(r.id));
-  for (const f of fresh) vecRemember(f.id, now, f.zh, f.vec);
+  await saveVecs(env, fresh, now);
   const zhRows = rows.filter((r) => r.zh);
   const enRows = rows.filter((r) => !r.zh);
   for (const f of fresh) {
@@ -533,24 +560,16 @@ export async function relate(env, cfg, { arts = [], flashes = [], now = Date.now
     if (need.length) {
       const v = await embed(env, need.map((a) => a.title));
       if (v) {
-        need.forEach((a, i) => (a.vec = pack(v[i])));
-        await env.DB.batch(need.map((a) => env.DB.prepare('INSERT OR REPLACE INTO vecs (id, ts, zh, v) VALUES (?, ?, ?, ?)').bind(a.id, now, isZh(a.title) ? 1 : 0, new Uint8Array(a.vec.buffer))));
-        for (const a of need) vecRemember(a.id, now, isZh(a.title), a.vec);
+        need.forEach((a, i) => ((a.vec = pack(v[i])), (a.zh = isZh(a.title))));
+        await saveVecs(env, need, now);
       }
     }
     for (const x of [...arts, ...flashes]) if (x.vec) vec.set(x.id, x.vec);
     // 只有新快讯时，只要旧文章的向量（先查本实例缓存，缺的按主键取）；有新文章时才要最近 6 小时全部快讯的向量
     for (const a of onlyFlashes ? oldArts : []) if (!vec.has(a.id) && VEC.rows.has(a.id)) vec.set(a.id, VEC.rows.get(a.id).v);
-    const want = onlyFlashes ? oldArts.map((a) => a.id).filter((id) => !vec.has(id)).slice(0, 90) : null;
-    const vr = want
-      ? want.length
-        ? (await env.DB.prepare(`SELECT id, ts, zh, v FROM vecs WHERE id IN (${want.map(() => '?').join(',')})`).bind(...want).all()).results.map((r) => {
-            const v = unpack(r.v);
-            vecRemember(r.id, r.ts, r.zh, v);
-            return { id: r.id, v };
-          })
-        : []
-      : await recentVecs(env, now - 6 * 3_600_000, now);
+    const want = onlyFlashes ? oldArts.map((a) => a.id).filter((id) => !vec.has(id)) : null;
+    // 缓存里没有的旧文章向量：读一遍最近 6 小时（暖实例只读新增的几行）
+    const vr = want && !want.length ? [] : await recentVecs(env, now - 6 * 3_600_000, now);
     for (const r of vr) if (!vec.has(r.id)) vec.set(r.id, r.v);
   }
   const same = (a, f) => {
@@ -814,7 +833,9 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
 
     let prev;
     try {
-      prev = new Set(JSON.parse(lastIds.get(key) || '[]'));
+      // 本实例记得的比数据库里的新（数据库最多 10 分钟才写一次）就用本实例的
+      const mem = LAST_IDS.get(key);
+      prev = new Set(mem && stateOf.get(key) && mem.at > (stateOf.get(key).last_ok || 0) && mem.at < now ? mem.ids : JSON.parse(lastIds.get(key) || '[]'));
     } catch {
       prev = new Set();
     }
@@ -842,9 +863,11 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     }
     if (backfill) continue;
     const ids = JSON.stringify(items.map((it) => it.id).slice(0, 300));
-    // 源和上一轮一模一样（大部分源大部分分钟都是这样）、之前也没有报错：10 分钟内不重复写状态
+    // 状态最多 10 分钟写一次（以前源一有新条目就写，快讯源几乎每分钟都有，占每天写入量的一成半）。
+    // 这期间的 last_ids 记在本实例内存里；换了实例时用数据库里稍旧的那份，最多多做几次 INSERT OR IGNORE（只读不写）
     const st = stateOf.get(key);
-    if (hasLastIds && st && !st.last_error && ids === st.last_ids && now - (st.last_ok || 0) < QUIET_MS) continue;
+    if (!backfill) LAST_IDS.set(key, { ids: items.map((it) => it.id).slice(0, 300), at: now });
+    if (hasLastIds && st && !st.last_error && now - (st.last_ok || 0) < QUIET_MS) continue;
     stateWrites.push(hasLastIds
       ? db
           .prepare(
@@ -1081,7 +1104,8 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
   // 每小时清理一次过期数据
   if (!inputs && new Date(now).getUTCMinutes() === 0) {
     await db.prepare('DELETE FROM items WHERE seen_at < ?').bind(now - cfg.keepDays * 86_400_000).run();
-    await db.prepare('DELETE FROM vecs WHERE ts < ?').bind(now - 6 * 3_600_000).run();
+    await db.prepare('DELETE FROM vecs WHERE ts < ?').bind(now - 6 * 3_600_000).run(); // 旧表，切换 6 小时后就空了
+    await db.prepare('DELETE FROM vecpack WHERE k < ?').bind((now - 6 * 3_600_000) * 1000).run();
     try {
       await db.prepare('DELETE FROM related WHERE ts < ?').bind(now - cfg.keepDays * 86_400_000).run();
     } catch {}
@@ -1259,6 +1283,7 @@ async function cron(env0) {
     noteDbError(e, now);
     console.error('cron failed', e?.message || e);
   } finally {
+    await flushUsage(env).catch(() => {});
     await flushReads(env, { force: true });
   }
 }
@@ -1482,7 +1507,7 @@ const app = {
           ai: { enabled: cfg.aiOn && (!!env.AI || claudeOn(env)), provider: claudeOn(env) ? 'claude' : 'workers', tags: cfg.aiTags, threshold: cfg.threshold, weights: cfg.weights, usage: await usageRows(env) },
           claude: { enabled: claudeOn(env), model: env.CLAUDE_MODEL || CLAUDE_MODEL, translate: cfg.trProvider === 'claude', ...claudeState(), ...(await claudeUsage(env)) },
           notifyMode: cfg.notifyMode,
-          d1: await readsStatus(env),
+          d1: await readsStatus(env).then((d) => (env.ADMIN_KEY && url.searchParams.get('admin') !== env.ADMIN_KEY ? { ...d, top_writes: undefined } : d)), // 按语句的写入统计只给管理员看
           fulltext: (await metaGet(env, 'fulltext_health'))?.v || null,
           onlyNew: cfg.onlyNew.size ? (await metaGet(env, 'onlynew'))?.v || null : undefined,
           webpush: (await listSubscriptions(env)).map((x) => ({ min: x.min_score, mode: x.mode, quiet: x.quiet_from != null ? `${x.quiet_from}-${x.quiet_to} ${x.tz || ''}`.trim() : null, last_ok: x.last_ok, fails: x.fails, last_error: x.last_error })),
@@ -1742,7 +1767,7 @@ export default {
       // 数据库不可用（比如当天读取额度用完）：接口返回 503，网页会继续显示浏览器里存的上一份数据
       return json({ error: 'db_unavailable', message: String(e?.message || e).slice(0, 200), items: [], poll: LEVELS.blocked.poll }, 503);
     } finally {
-      ctx?.waitUntil?.(flushReads(env).catch(() => {}));
+      ctx?.waitUntil?.(flushUsage(env).catch(() => {}).then(() => flushReads(env)).catch(() => {}));
     }
   },
 };

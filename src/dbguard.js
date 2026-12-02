@@ -5,7 +5,7 @@
 // 以后改查询之前请先看 README 里“数据库读取量”一节。
 
 export const DAILY_LIMIT = 5_000_000;
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 // 写入额度：免费版每天 10 万行（索引的更新也算）。只统计和显示，不限流。
 export const DAILY_WRITE_LIMIT = 100_000;
 
@@ -307,6 +307,9 @@ export async function ensureSchema(env) {
     // v15：吸睛度（标题本身有多抓眼球，0 到 3）；2 分以上的不管突发分高低都留给选题会
     'ALTER TABLE items ADD COLUMN hook INTEGER',
     'CREATE INDEX IF NOT EXISTS idx_items_hook ON items (ts) WHERE hook >= 2',
+    // v16：标题向量每轮存成一行（k = 毫秒时间 x 1000 + 随机数，主键本身就是时间索引）。
+    // 以前每条快讯一行、外加 ts 索引，写入和 6 小时后的删除各算 2 行，占了每天写入量的三成
+    'CREATE TABLE IF NOT EXISTS vecpack (k INTEGER PRIMARY KEY, ids TEXT NOT NULL, zh TEXT NOT NULL, v BLOB NOT NULL)',
   ];
   for (const s of stmts) {
     try {
