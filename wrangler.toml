@@ -36,7 +36,6 @@ SOURCES = '''
   {"type": "rss", "name": "AP (Bluesky)", "url": "https://bsky.app/profile/apnews.com/rss"},
   {"type": "rss", "name": "CNBC (Bluesky)", "url": "https://bsky.app/profile/cnbc.com/rss"},
   {"type": "rss", "name": "FT (Bluesky)", "url": "https://bsky.app/profile/financialtimes.com/rss"},
-  {"type": "rss", "name": "Barron's (Bluesky)", "url": "https://bsky.app/profile/barrons.com/rss"},
   {"type": "rss", "name": "Nasdaq", "url": "https://www.nasdaq.com/feed/rssoutbound?category=Markets"},
   {"type": "rss", "name": "BBC Business", "url": "https://feeds.bbci.co.uk/news/business/rss.xml"},
   {"type": "rss", "name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml"},
