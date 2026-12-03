@@ -810,11 +810,13 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     const st = stateOf.get(sourceKey(src));
     return !!(st?.last_error && st.last_ok && now - st.last_ok > 24 * 3_600_000);
   };
-  // 对方限流（HTTP 429）的源可以配 "cool429": 分钟数，在这段时间里完全不去抓（Arab News 官网对 Cloudflare 很敏感）
+  // 对方限流（HTTP 429）的源可以配 "cool429": 分钟数，在这段时间里完全不去抓（Arab News 官网对 Cloudflare 很敏感）；
+  // "cool403": 分钟数，对方明确拒绝（403）后同样停这么久，别每小时去敲一次门
   const cooling = (src) => {
-    if (!src.cool429) return false;
     const st = stateOf.get(sourceKey(src));
-    return !!(st?.last_error && /\b429\b/.test(st.last_error) && now - (st.last_error_at || 0) < src.cool429 * 60_000);
+    if (!st?.last_error) return false;
+    const ago = now - (st.last_error_at || 0);
+    return (!!src.cool429 && /\b429\b/.test(st.last_error) && ago < src.cool429 * 60_000) || (!!src.cool403 && /\b403\b/.test(st.last_error) && ago < src.cool403 * 60_000);
   };
   const sources = inputs ? inputs.map((x) => x.src) : cfg.sources.filter((src) => (!src.every || minute % src.every === 0) && !cooling(src) && (!failing(src) || minute % (dead(src) ? 60 : 10) === 0));
   // source_state 的写入攒成一批（以前每个源单独写一次，每分钟二十多次写入，一天 3 万多行，占免费写入额度的三成）

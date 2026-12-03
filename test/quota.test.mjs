@@ -210,3 +210,17 @@ test('lookups by story use the story index', async () => {
   assert.match(plan('SELECT id FROM items WHERE ts > ? AND story IN (?, ?) LIMIT 400', 1, 'a', 'b'), /idx_items_story/);
   assert.match(plan('SELECT id, title FROM items WHERE ts > ? AND dup_of IS NULL AND score >= 5 AND story IN (?, ?) ORDER BY ts DESC LIMIT 160', 1, 'a', 'b'), /idx_items_story/);
 });
+
+test('a source with cool403 is left alone for a day after a 403', async () => {
+  const { runOnce } = await import('../src/index.js');
+  const db = d1();
+  let calls = 0;
+  globalThis.fetch = async () => (calls++, new Response('no', { status: 403 }));
+  const env = envWith(db, [{ type: 'rss', name: 'Shut', url: 'https://shut.test/rss', cool403: 1440 }]);
+  const T = Date.UTC(2026, 10, 26, 6, 0);
+  await runOnce(env, { now: T, notify: false });
+  for (let h = 1; h < 24; h++) await runOnce(env, { now: T + h * 3_600_000, notify: false });
+  assert.equal(calls, 1);
+  await runOnce(env, { now: T + 24 * 3_600_000 + 60_000, notify: false });
+  assert.equal(calls, 2);
+});
