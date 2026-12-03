@@ -126,3 +126,43 @@ test('snapTitle flags titles stuck on one moment of the price', async () => {
   assert.equal(snapTitle('Cerebras联手英伟达股价大涨'), false);
   assert.equal(snapTitle('黄仁勋复任英伟达CEO'), false);
 });
+
+test('mergeStories files storyless items and small reactions into the big event, but never items the editor moved out', async () => {
+  claudeReset();
+  _resetAlias();
+  const DB = d1();
+  DB.raw.exec('CREATE TABLE IF NOT EXISTS ev_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, ev INTEGER NOT NULL, name TEXT, act TEXT NOT NULL, note TEXT, snap TEXT)');
+  const ins = DB.raw.prepare("INSERT INTO items (id, source, title, body, url, ts, seen_at, score, topic, tickers, story, score_by, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?)");
+  const rows = [
+    ['a', 'Warren Buffett dies at 96', 10, 'Berkshire|伯克希尔', '巴菲特去世，享年96岁', 'f'],
+    ['b', '巴菲特去世 享年96岁', 9, 'Berkshire|伯克希尔', '巴菲特去世，享年96岁', 'f'],
+    ['c', 'Tim Cook mourns Warren Buffett', 6, 'Apple|苹果', '苹果库克悼念巴菲特', 'f'],
+    ['d', '奥巴马致敬巴菲特', 5.5, 'Politics|政治', null, 'f'],
+    ['e', '巴菲特最赚钱的投资回顾', 5, 'Berkshire|伯克希尔', null, 'f'],
+    ['f', 'Stocks wrap: Dow up as Buffett mourned', 6, 'Markets|市场', null, 'w'],
+    ['g', 'Nvidia halts chip deliveries', 10, 'Nvidia|英伟达', '英伟达暂停对东南亚芯片交付', 'f'],
+    ['h', 'Nvidia halts more chip shipments', 9, 'Nvidia|英伟达', '英伟达暂停对东南亚芯片交付', 'f'],
+  ];
+  rows.forEach(([id, title, score, topic, story, kind], k) => ins.run(id, 'CNBC', title, '', 'https://x/' + id, NOW - 3_600_000 + k * 1000, NOW, score, topic, '', story, kind));
+  DB.raw.prepare("INSERT INTO ev_log (ts, ev, name, act, note) VALUES (?, 1, '巴菲特去世，享年96岁', 'move', 'e | 巴菲特去世，享年96岁')").run(NOW - 60_000);
+  DB.raw.prepare('UPDATE items SET story = NULL WHERE id = ?').run('e');
+  const env = { DB, CLAUDE_CLIENT: claude('{"groups": []}') };
+  const dry = await mergeStories(env, { now: NOW, dry: true });
+  // 汇总稿(f)和被移出的(e)不拿给模型；奥巴马那条(d)作为没名字的一行
+  assert.equal(dry.loose, 1);
+  const order = dry.names.map((n) => n.replace(/ \(\d+\)$/, ''));
+  const idx = (p) => order.findIndex((n) => n.startsWith(p)) + 1;
+  env.CLAUDE_CLIENT = claude(JSON.stringify({ groups: [[idx('巴菲特去世'), idx('苹果库克'), idx('~d')], [idx('~d'), idx('英伟达')]] }));
+  const r = await mergeStories(env, { now: NOW });
+  assert.equal(r.ok, true);
+  assert.equal(r.filed, 1);
+  assert.deepEqual(r.merges, [{ canon: '巴菲特去世，享年96岁', aliases: ['苹果库克悼念巴菲特'] }]);
+  const st = (id) => DB.raw.prepare('SELECT story FROM items WHERE id = ?').get(id).story;
+  assert.equal(st('c'), '巴菲特去世，享年96岁');
+  assert.equal(st('d'), '巴菲特去世，享年96岁');
+  assert.equal(st('e'), null);
+  assert.equal(st('f'), null);
+  // 同一条没名字的消息只给模型看一次
+  const again = await mergeStories(env, { now: NOW + 600_000, dry: true });
+  assert.ok(!again.loose);
+});

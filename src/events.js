@@ -15,16 +15,21 @@ export function mergeConfig(env) {
     everyMin: Number(env.EVENT_MERGE_EVERY_MIN || 10), // 每隔几分钟看一遍
     windowH: Number(env.EVENT_MERGE_WINDOW_HOURS || 36), // 只看这段时间里有消息的事件
     maxList: Number(env.EVENT_MERGE_MAX || 90), // 一次最多给模型看多少件事
+    file: env.EVENT_FILE !== 'false', // 顺带把没归进事件的消息挂到已有事件上（2026-12-03 试行一周）
+    maxLoose: Number(env.EVENT_FILE_MAX || 40), // 一次最多带多少条没名字的消息
   };
 }
 
 export const MERGE_SYSTEM = `You tidy the event list of a financial news desk. Each numbered line is one event as named by an earlier step: name | topic | tickers | number of reports | time of first report (Beijing) | one sample headline.
-The earlier step looked at one headline at a time, so the same event often got several names. Find the lines that are the same event and should be one.
+The earlier step looked at one headline at a time, so the same event often got several names, and some headlines got no event at all: those lines are named "(no event)" and have one report. Find the lines that are the same event and should be one.
 
 Same event (merge):
 - the same action or announcement worded differently (Apple pulls MiniMax's chatbot / Apple removes MiniMax AI app over child safety);
 - an action and the direct responses to it within about a day: official statements, protests or retaliation threats by the parties it targets, a defence of it, and the market move it caused (a new US tariff plan, Japan's protest, Singapore's disappointment, China's response and "stocks fall on the tariff plan" are one event; a CEO's reinstatement and a politician defending that reinstatement are one event);
-- later re-reports and added detail about the same thing (Musk says every American child gets two SpaceX shares / Musk says SpaceX shares will be transferred to US children).
+- later re-reports and added detail about the same thing (Musk says every American child gets two SpaceX shares / Musk says SpaceX shares will be transferred to US children);
+- small reaction lines (1 to 3 reports) around one big event: tributes, comments by public figures or executives, look-backs written because of it, and market moves the reports put down to it (Warren Buffett dies / Tim Cook mourns Buffett / Buffett's best investments recalled / tech stocks fall after Buffett's death are one event). A NEW action by someone is not a reaction and stays apart (Berkshire's new CEO announces a buyback; a lawsuit filed against Berkshire).
+
+"(no event)" lines: put each one in the group of the named event it reports on, by the rules above, or leave it out. Never make a group of "(no event)" lines only.
 
 Different events (keep apart):
 - two separate actions about the same company, person or theme (Nvidia halts chip deliveries to Southeast Asia vs Jensen Huang returns as CEO; an FCC licence for SpaceX vs Musk giving SpaceX shares to children);
@@ -95,6 +100,19 @@ export function plausible(a, b, common = () => false) {
   return n >= 2;
 }
 
+/**
+ * 小的反应类事件或没名字的消息挂到大事件上：同股票、同话题，或和大事件的名字、样例标题有两个以上共同的词。
+ * 这里不排除“到处都是”的词：大事件被拆碎时，它的关键词（巴菲特）正好出现在很多行里。
+ */
+export function attachable(big, small) {
+  if (big.topic && topicKey(big.topic) === topicKey(small.topic) && !/^(other|market|markets|stocks|economy)$/.test(topicKey(big.topic))) return true;
+  if (big.tickers.some((t) => small.tickers.includes(t))) return true;
+  const gb = grams(big.name + ' ' + big.sample);
+  let n = 0;
+  for (const g of grams((small.item ? '' : small.name) + ' ' + small.sample)) if (gb.has(g)) n++;
+  return n >= 2;
+}
+
 /** 清单里出现在 5 件以上事件中的词算“到处都是” */
 export function commonGrams(list) {
   const df = new Map();
@@ -104,7 +122,7 @@ export function commonGrams(list) {
 
 const bj = (ts) => new Date(ts + 8 * H).toISOString().slice(5, 16).replace('T', ' ');
 export const listText = (list, fresh = null) =>
-  list.map((s, i) => `${i + 1}${fresh && fresh.has(s.name) ? '*' : ''}. ${s.name} | ${s.topic || '-'} | ${s.tickers.join(',') || '-'} | ${s.n} | ${bj(s.first)} | ${s.sample}`).join('\n');
+  list.map((s, i) => `${i + 1}${fresh && fresh.has(s.name) ? '*' : ''}. ${s.item ? '(no event)' : s.name} | ${s.topic || '-'} | ${s.tickers.join(',') || '-'} | ${s.n} | ${bj(s.first)} | ${s.sample}`).join('\n');
 
 /** 解析模型给的显示标题：{ 事件名: { zh, en } } */
 export function parseTitles(text, list) {
@@ -161,8 +179,10 @@ export function planMerges(list, groups) {
   const common = commonGrams(list);
   for (const g of groups) {
     const items = g.map((i) => list[i]);
-    const canon = items.slice().sort((a, b) => b.n - a.n || b.max - a.max || a.first - b.first)[0];
-    const aliases = items.filter((s) => s !== canon && plausible(canon, s, common)).map((s) => s.name);
+    const named = items.filter((s) => !s.item);
+    if (!named.length) continue; // 只有没名字的消息凑在一起，不另起事件
+    const canon = named.slice().sort((a, b) => b.n - a.n || b.max - a.max || a.first - b.first)[0];
+    const aliases = items.filter((s) => s !== canon && (s.item || s.n <= 3 ? attachable(canon, s) : plausible(canon, s, common))).map((s) => s.name);
     if (aliases.length) out.push({ canon: canon.name, aliases });
   }
   return out;
@@ -208,6 +228,18 @@ async function followMerge(env, canon, aliases) {
   } catch {}
 }
 
+/** 用户在事件页“移出”过的消息（ev_log 里 act='move'，note 是“消息id | 原事件名”） */
+async function movedOut(env, since) {
+  try {
+    const r = (await env.DB.prepare("SELECT note FROM ev_log WHERE act = 'move' AND ts > ? LIMIT 500").bind(since - 24 * H).all()).results;
+    const ids = r.map((x) => String(x.note || '').split(' | ')[0]);
+    // 记录只留 300 字，很长的消息 id 被截断了：按前缀比
+    return { has: (id) => ids.some((x) => x === id || (x.length >= 290 && String(id).startsWith(x))) };
+  } catch {
+    return { has: () => false };
+  }
+}
+
 /**
  * 看一遍还在进行的事件，把同一件事的并起来。
  * dry=true 只返回打算怎么并，不改数据库。force=true 即使没有新事件也看一遍。
@@ -217,33 +249,51 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   const c = mergeConfig(env);
   const since = now - c.windowH * H;
   // 走 5 分以上消息的部分索引（idx_items_brief），一次几百行
-  const rows = (await env.DB.prepare('SELECT story, title, ts, score, topic, tickers FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL AND story IS NOT NULL ORDER BY ts DESC LIMIT 1500').bind(since).all()).results;
-  const list = storyList(rows).slice(0, c.maxList);
+  const all = (await env.DB.prepare('SELECT id, story, title, ts, score, topic, tickers, kind, score_by FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL ORDER BY ts DESC LIMIT 1800').bind(since).all()).results;
+  const rows = all.filter((r) => r.story);
+  const named = storyList(rows).slice(0, c.maxList);
   const st = (await metaGet(env, 'story_alias'))?.v || {};
   const seen = st.seen || {};
   const alias = st.alias || {};
   const titles = st.titles || {};
+  const offered = st.offered || {};
+  // 没归进任何事件的消息：每条只拿给模型看一次；用户在事件页“移出”过的不再挂回去；行情汇总、数据合集本来就不归事件
+  const out = c.file ? await movedOut(env, since) : { has: () => false };
+  const loose = c.file ? all.filter((r) => !r.story && r.score_by === 'ai' && r.kind !== 'w' && r.kind !== 'd' && !offered[r.id] && !out.has(r.id)).slice(0, c.maxLoose)
+    .map((r) => ({ name: '~' + r.id, item: r.id, n: 1, first: r.ts, last: r.ts, max: r.score || 0, topic: String(r.topic || '').split('|')[0].trim(), tickers: [...tickerSet(r.tickers)].slice(0, 4), sample: String(r.title || '').replace(/\s+/g, ' ').slice(0, 110) })) : [];
+  const list = named.length ? [...named, ...loose] : [];
   // 新事件，加上还没有显示标题的旧事件（一次最多补 15 个，多了回答会超长被截断）
-  const fresh = list.filter((s) => !seen[s.name]);
+  const fresh = named.filter((s) => !seen[s.name]);
   const untitled = new Set(fresh.map((s) => s.name));
-  for (const s of list) if (untitled.size < 15 && !titles[s.name]) untitled.add(s.name);
+  for (const s of named) if (untitled.size < 15 && !titles[s.name]) untitled.add(s.name);
   // 标题还停在某一刻的行情（"盘前大涨15%"）、之后又来了新消息的，按现在的样例标题重起一次
-  for (const s of list) if (untitled.size < 15 && snapTitle(titles[s.name]?.zh || s.name) && s.last > (titles[s.name]?.at || 0) + 2 * H && now - (titles[s.name]?.at || 0) > 6 * H) untitled.add(s.name);
+  for (const s of named) if (untitled.size < 15 && snapTitle(titles[s.name]?.zh || s.name) && s.last > (titles[s.name]?.at || 0) + 2 * H && now - (titles[s.name]?.at || 0) > 6 * H) untitled.add(s.name);
   const need = untitled.size - fresh.length; // 没有新事件但还有没起标题的旧事件，也看一遍
-  if (list.length < 2 || (!fresh.length && !need && !force)) return { ok: true, list: list.length, fresh: 0, merges: [], moved: 0 };
+  // 只为没名字的消息单独跑一遍时要攒一攒（5 条以上，或最早那条已等了 30 分钟），免得每 10 分钟都调一次模型
+  const looseDue = loose.length >= 5 || (loose.length > 0 && now - Math.min(...loose.map((s) => s.first)) > 30 * 60_000);
+  if (named.length < 2 || (!fresh.length && !need && !looseDue && !force)) return { ok: true, list: list.length, fresh: 0, merges: [], moved: 0 };
   if (!claudeUp(env)) return { ok: false, error: 'claude_down', list: list.length, fresh: fresh.length };
   const res = await claudeText(env, { system: MERGE_SYSTEM, user: listText(list, untitled), maxTokens: 14000, kind: 'merge', think: true, effort: 'medium', timeout: 60_000 });
   const groups = res && parseGroups(res.text, list.length);
   if (!groups) return { ok: false, error: 'no_answer', list: list.length, fresh: fresh.length };
   const merges = planMerges(list, groups);
   const got = parseTitles(res.text, list);
-  if (dry) return { ok: true, dry: true, list: list.length, fresh: fresh.length, merges, titles: got, names: list.map((s) => `${s.name} (${s.n})`) };
-  for (const k of Object.keys(got)) titles[k] = { ...got[k], at: now };
+  if (dry) return { ok: true, dry: true, list: list.length, fresh: fresh.length, loose: loose.length, merges, titles: got, names: list.map((s) => `${s.name} (${s.n})`) };
+  for (const k of Object.keys(got)) if (!k.startsWith('~')) titles[k] = { ...got[k], at: now };
   // 这次问了但没给标题的，记一笔，免得每一轮都为它再问一次
   for (const k of untitled) if (!titles[k]) titles[k] = { at: now };
 
   let moved = 0;
+  let filed = 0;
+  for (const s of loose) offered[s.item] = now;
   for (const m of merges) {
+    // 没名字的消息直接挂到留下的那件上
+    for (const a of m.aliases.filter((x) => x.startsWith('~'))) {
+      const r = await env.DB.prepare('UPDATE items SET story = ? WHERE id = ? AND story IS NULL').bind(m.canon, a.slice(1)).run();
+      if (r.meta?.changes ?? r.changes) filed++;
+    }
+    m.aliases = m.aliases.filter((x) => !x.startsWith('~'));
+    if (!m.aliases.length) continue;
     // 把并掉的名字下面的消息改到留下的那件上（包括 5 分以下、靠选题分或吸睛度归进来的）
     const ids = (await env.DB.prepare(`SELECT id FROM items WHERE ts > ? AND story IN (${m.aliases.map(() => '?').join(',')}) LIMIT 400`).bind(since - 12 * H, ...m.aliases).all()).results.map((r) => r.id);
     for (let i = 0; i < ids.length; i += 50) {
@@ -259,11 +309,12 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
       if (!have) await env.DB.prepare('UPDATE briefs SET key = ? WHERE key = ?').bind('~' + m.canon, '~' + m.aliases[0]).run();
     } catch {}
   }
-  for (const s of list) seen[s.name] = now;
+  for (const s of named) seen[s.name] = now;
+  for (const k of Object.keys(offered)) if (now - offered[k] > (c.windowH + 12) * H) delete offered[k];
   for (const k of Object.keys(seen)) if (now - seen[k] > (c.windowH + 12) * H) delete seen[k];
   for (const k of Object.keys(alias)) if (now - alias[k].at > 72 * H) delete alias[k];
   for (const k of Object.keys(titles)) if (now - (titles[k].at || 0) > 96 * H) delete titles[k];
-  await metaSet(env, 'story_alias', { seen, alias, titles }, now);
+  await metaSet(env, 'story_alias', { seen, alias, titles, offered }, now);
   aliasMemo = { at: now, map: alias };
-  return { ok: true, list: list.length, fresh: fresh.length, merges, moved };
+  return { ok: true, list: list.length, fresh: fresh.length, merges, moved, filed };
 }
