@@ -353,7 +353,9 @@ export async function boardState(env, { now = Date.now() } = {}) {
       });
     }
     if (name.startsWith('i:') && e) card.ids = [e.items[0].id];
-    card.rec = snap && meeting && snap.run === meeting.id ? (snap.write ? 2 : 1) : undefined;
+    // AI 挑中 / 今天推荐写：只在选题会开完后的一段时间内有效（默认 24 小时），过期后标签和排名加分一起消失；用户自己的标记不受影响
+    const recFresh = meeting && now - meeting.ts < (Number(env.REC_HOURS) || 24) * H;
+    card.rec = snap && recFresh && snap.run === meeting.id ? (snap.write ? 2 : 1) : undefined;
     const wm = matchWritten({ rank: row?.id || -1, ids: card.ids, stories: card.stories, tsl: card.tsl }, 0, wr);
     // 用户确认过“不是后续”的，就不算写过、不往下压；确认“是后续”的照常算，页面显示确认结果
     const fu = row && wm && !wm.same ? fuMap[row.id] : null;
