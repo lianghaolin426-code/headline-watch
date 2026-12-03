@@ -105,12 +105,13 @@ export function plausible(a, b, common = () => false) {
  * 这里不排除“到处都是”的词：大事件被拆碎时，它的关键词（巴菲特）正好出现在很多行里。
  */
 export function attachable(big, small) {
-  if (big.topic && topicKey(big.topic) === topicKey(small.topic) && !/^(other|market|markets|stocks|economy)$/.test(topicKey(big.topic))) return true;
   if (big.tickers.some((t) => small.tickers.includes(t))) return true;
   const gb = grams(big.name + ' ' + big.sample);
   let n = 0;
   for (const g of grams((small.item ? '' : small.name) + ' ' + small.sample)) if (gb.has(g)) n++;
-  return n >= 2;
+  // 同话题还要至少一个共同的词（AI、油价这类大话题下很多不相干的事）
+  const sameTopic = big.topic && topicKey(big.topic) === topicKey(small.topic) && !/^(other|market|markets|stocks|economy)$/.test(topicKey(big.topic));
+  return n >= 2 || (sameTopic && n >= 1);
 }
 
 /** 清单里出现在 5 件以上事件中的词算“到处都是” */
@@ -256,7 +257,7 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   const seen = st.seen || {};
   const alias = st.alias || {};
   const titles = st.titles || {};
-  const offered = st.offered || {};
+  const offered = (await metaGet(env, 'story_offered'))?.v || {};
   // 没归进任何事件的消息：每条只拿给模型看一次；用户在事件页“移出”过的不再挂回去；行情汇总、数据合集本来就不归事件
   const out = c.file ? await movedOut(env, since) : { has: () => false };
   const loose = c.file ? all.filter((r) => !r.story && r.score_by === 'ai' && r.kind !== 'w' && r.kind !== 'd' && !offered[r.id] && !out.has(r.id)).slice(0, c.maxLoose)
@@ -314,7 +315,8 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   for (const k of Object.keys(seen)) if (now - seen[k] > (c.windowH + 12) * H) delete seen[k];
   for (const k of Object.keys(alias)) if (now - alias[k].at > 72 * H) delete alias[k];
   for (const k of Object.keys(titles)) if (now - (titles[k].at || 0) > 96 * H) delete titles[k];
-  await metaSet(env, 'story_alias', { seen, alias, titles, offered }, now);
+  await metaSet(env, 'story_alias', { seen, alias, titles }, now);
+  await metaSet(env, 'story_offered', offered, now);
   aliasMemo = { at: now, map: alias };
   return { ok: true, list: list.length, fresh: fresh.length, merges, moved, filed };
 }
