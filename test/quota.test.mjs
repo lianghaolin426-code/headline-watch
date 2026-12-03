@@ -209,6 +209,10 @@ test('lookups by story use the story index', async () => {
   const plan = (sql, ...a) => db.raw.prepare('EXPLAIN QUERY PLAN ' + sql).all(...a).map((r) => r.detail).join(' ');
   assert.match(plan('SELECT id FROM items WHERE ts > ? AND story IN (?, ?) LIMIT 400', 1, 'a', 'b'), /idx_items_story/);
   assert.match(plan('SELECT id, title FROM items WHERE ts > ? AND dup_of IS NULL AND score >= 5 AND story IN (?, ?) ORDER BY ts DESC LIMIT 160', 1, 'a', 'b'), /idx_items_story/);
+  // 最近一小时的新事件名要按时间走，不能被事件名索引劫持去扫整个索引
+  assert.doesNotMatch(plan('SELECT DISTINCT story FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL', 1), /idx_items_story/);
+  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.ok(!/SELECT DISTINCT story FROM items WHERE[^']*story IS NOT NULL/.test(src));
 });
 
 test('a source with cool403 is left alone for a day after a 403', async () => {

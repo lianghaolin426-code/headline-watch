@@ -156,9 +156,10 @@ async function knownTags(env, now = Date.now()) {
     }
   }
   // 最近 60 分钟新建的事件：清单缓存里还没有，别的实例刚建的本实例内存里也没有，所以每次打分前从库里补一眼
-  // （走 5 分以上快讯的部分索引，只读这一小时的一百来行）。突发新闻头几分钟的几条快讯靠它归到同一件事
+  // （走 5 分以上快讯的部分索引，只读这一小时的一百来行）。突发新闻头几分钟的几条快讯靠它归到同一件事。
+  // 别加 story IS NOT NULL：加了之后 D1 改走 idx_items_story 把整个索引扫一遍（2026-12-03 三小时读了 35 万行），空值在下面跳过
   try {
-    const r = await env.DB.prepare('SELECT DISTINCT story FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL AND story IS NOT NULL').bind(now - 60 * 60_000).all();
+    const r = await env.DB.prepare('SELECT DISTINCT story FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL').bind(now - 60 * 60_000).all();
     for (const x of r.results) if (x.story && !freshStories.has(x.story)) freshStories.set(x.story, now);
   } catch {}
   for (const [t, at] of freshStories) if (now - at > 60 * 60_000) freshStories.delete(t);
