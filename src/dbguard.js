@@ -5,7 +5,7 @@
 // 以后改查询之前请先看 README 里“数据库读取量”一节。
 
 export const DAILY_LIMIT = 5_000_000;
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 // 写入额度：免费版每天 10 万行（索引的更新也算）。只统计和显示，不限流。
 export const DAILY_WRITE_LIMIT = 100_000;
 
@@ -344,6 +344,9 @@ export async function ensureSchema(env) {
     // v16：标题向量每轮存成一行（k = 毫秒时间 x 1000 + 随机数，主键本身就是时间索引）。
     // 以前每条快讯一行、外加 ts 索引，写入和 6 小时后的删除各算 2 行，占了每天写入量的三成
     'CREATE TABLE IF NOT EXISTS vecpack (k INTEGER PRIMARY KEY, ids TEXT NOT NULL, zh TEXT NOT NULL, v BLOB NOT NULL)',
+    // v17：按事件名找消息（并事件时搬消息、选题板和选题会按事件取材料）。以前没有索引，每次都把整个时间窗扫一遍，
+    // 2026-12-03 实测光并事件这一条 5 小时就读了 5 万行。索引每天多花两三千行写入，省下的读取多得多
+    'CREATE INDEX IF NOT EXISTS idx_items_story ON items (story, ts) WHERE story IS NOT NULL',
   ];
   for (const s of stmts) {
     try {

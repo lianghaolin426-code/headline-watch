@@ -107,11 +107,23 @@ function enrich(it, cfg) {
  * stories：最近 36 小时还在进行的事件名（最近 6 小时有新报道的最多 30 件，加上更早但报道多的最多 20 件），
  *          新快讯属于其中哪件就归进去，都不是才算一件新的事。
  */
+const KNOWN_TTL = 25 * 60_000; // 共享结果最多旧 25 分钟、本实例再留 25 分钟，所以下面补查新事件要看最近 60 分钟
 const freshStories = new Map(); // 本实例刚建的事件：清单缓存刷新之前，先靠它让下一批快讯能归到同一件事
 async function knownTags(env, now = Date.now()) {
   let base = { topics: [], stories: [] };
   try {
-    base = await cached('known_tags', 10 * 60_000, async () => {
+    // 2026-12-03 实测这条汇总一天读约 40 万行（每个实例每 10 分钟各算一遍 36 小时的快讯）。
+    // 改成 25 分钟一次、结果存进 meta 表让所有实例共用；这期间新建的事件靠下面“最近 60 分钟”的补查接上
+    base = await cached('known_tags', KNOWN_TTL, async () => {
+      const shared = await metaGet(env, 'known_tags');
+      if (shared?.v?.stories && now - (shared.updated || 0) < KNOWN_TTL) return shared.v;
+      const val = await knownTagsFresh();
+      await metaSet(env, 'known_tags', val, now).catch(() => {});
+      return val;
+    });
+  } catch {}
+  async function knownTagsFresh() {
+    {
       const q = (cols) =>
         env.DB.prepare(`SELECT ${cols}, COUNT(*) AS n, MAX(ts) AS last FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL GROUP BY ${cols}`).bind(now - 36 * 3_600_000).all();
       let rows;
@@ -141,15 +153,15 @@ async function knownTags(env, now = Date.now()) {
       const recent = all.filter((o) => o.last > now - 6 * 3_600_000).sort((a, b) => b.last - a.last).slice(0, 30);
       const older = all.filter((o) => !recent.includes(o)).sort((a, b) => b.n - a.n || b.last - a.last).slice(0, 20);
       return { topics: [...m.values()].sort((a, b) => b.n - a.n).slice(0, 40).map((o) => o.en + (o.zh ? '|' + o.zh : '')), stories: [...recent, ...older].map((o) => o.t) };
-    });
-  } catch {}
-  // 最近 30 分钟新建的事件：清单缓存里还没有，别的实例刚建的本实例内存里也没有，所以每次打分前从库里补一眼
-  // （走 5 分以上快讯的部分索引，只读这半小时的几十行）。突发新闻头几分钟的几条快讯靠它归到同一件事
+    }
+  }
+  // 最近 60 分钟新建的事件：清单缓存里还没有，别的实例刚建的本实例内存里也没有，所以每次打分前从库里补一眼
+  // （走 5 分以上快讯的部分索引，只读这一小时的一百来行）。突发新闻头几分钟的几条快讯靠它归到同一件事
   try {
-    const r = await env.DB.prepare('SELECT DISTINCT story FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL AND story IS NOT NULL').bind(now - 30 * 60_000).all();
+    const r = await env.DB.prepare('SELECT DISTINCT story FROM items WHERE ts > ? AND score >= 5 AND dup_of IS NULL AND story IS NOT NULL').bind(now - 60 * 60_000).all();
     for (const x of r.results) if (x.story && !freshStories.has(x.story)) freshStories.set(x.story, now);
   } catch {}
-  for (const [t, at] of freshStories) if (now - at > 20 * 60_000) freshStories.delete(t);
+  for (const [t, at] of freshStories) if (now - at > 60 * 60_000) freshStories.delete(t);
   const extra = [...freshStories.keys()].filter((t) => !base.stories.includes(t));
   return { topics: base.topics || [], stories: [...extra.reverse(), ...(base.stories || [])].slice(0, 60) };
 }

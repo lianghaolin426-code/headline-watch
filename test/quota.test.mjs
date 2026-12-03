@@ -199,3 +199,14 @@ test('a source with cool429 is left alone for that long after a 429', async () =
   await runOnce(env, { now: T + 181 * 60_000, notify: false });
   assert.equal(calls, 2);
 });
+
+test('lookups by story use the story index', async () => {
+  const { ensureSchema, _state } = await import('../src/dbguard.js');
+  _state().schemaOk = false; // 前面的用例已经跑过一次
+  const db = d1();
+  for (const c of ['story TEXT', 'pick REAL', 'kind TEXT', 'who TEXT', 'hook INTEGER']) try { db.raw.exec('ALTER TABLE items ADD COLUMN ' + c); } catch {}
+  await ensureSchema({ DB: db });
+  const plan = (sql, ...a) => db.raw.prepare('EXPLAIN QUERY PLAN ' + sql).all(...a).map((r) => r.detail).join(' ');
+  assert.match(plan('SELECT id FROM items WHERE ts > ? AND story IN (?, ?) LIMIT 400', 1, 'a', 'b'), /idx_items_story/);
+  assert.match(plan('SELECT id, title FROM items WHERE ts > ? AND dup_of IS NULL AND score >= 5 AND story IN (?, ?) ORDER BY ts DESC LIMIT 160', 1, 'a', 'b'), /idx_items_story/);
+});
