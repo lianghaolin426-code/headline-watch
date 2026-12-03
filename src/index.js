@@ -798,7 +798,13 @@ export async function runOnce(env, { now = Date.now(), notify = true, inputs = n
     const st = stateOf.get(sourceKey(src));
     return !!(st?.last_error && st.last_ok && now - st.last_ok > 24 * 3_600_000);
   };
-  const sources = inputs ? inputs.map((x) => x.src) : cfg.sources.filter((src) => (!src.every || minute % src.every === 0) && (!failing(src) || minute % (dead(src) ? 60 : 10) === 0));
+  // 对方限流（HTTP 429）的源可以配 "cool429": 分钟数，在这段时间里完全不去抓（Arab News 官网对 Cloudflare 很敏感）
+  const cooling = (src) => {
+    if (!src.cool429) return false;
+    const st = stateOf.get(sourceKey(src));
+    return !!(st?.last_error && /\b429\b/.test(st.last_error) && now - (st.last_error_at || 0) < src.cool429 * 60_000);
+  };
+  const sources = inputs ? inputs.map((x) => x.src) : cfg.sources.filter((src) => (!src.every || minute % src.every === 0) && !cooling(src) && (!failing(src) || minute % (dead(src) ? 60 : 10) === 0));
   // source_state 的写入攒成一批（以前每个源单独写一次，每分钟二十多次写入，一天 3 万多行，占免费写入额度的三成）
   const stateWrites = [];
   const QUIET_MS = 10 * 60_000; // 源没有变化时，最多隔这么久才写一次状态（看板上“最后成功”的时间最多晚 10 分钟）

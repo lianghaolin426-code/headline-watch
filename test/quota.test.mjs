@@ -184,3 +184,18 @@ test('linkFocus keeps only items whose link is in the named sections', async () 
   const titles = db.raw.prepare('SELECT title FROM items').all().map((x) => x.title).sort();
   assert.deepEqual(titles, ['Aramco signs $2 billion deal', 'Saudi stock market index rises']);
 });
+
+test('a source with cool429 is left alone for that long after a 429', async () => {
+  const { runOnce } = await import('../src/index.js');
+  const db = d1();
+  let calls = 0;
+  globalThis.fetch = async () => (calls++, new Response('slow down', { status: 429 }));
+  const env = envWith(db, [{ type: 'rss', name: 'Slow', url: 'https://slow.test/rss', cool429: 180 }]);
+  const T = Date.UTC(2026, 10, 25, 6, 0);
+  await runOnce(env, { now: T, notify: false });
+  assert.equal(calls, 1);
+  for (let m = 1; m < 180; m += 7) await runOnce(env, { now: T + m * 60_000, notify: false });
+  assert.equal(calls, 1);
+  await runOnce(env, { now: T + 181 * 60_000, notify: false });
+  assert.equal(calls, 2);
+});
