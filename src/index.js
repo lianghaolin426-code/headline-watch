@@ -738,6 +738,11 @@ const FOCUS_ZH =
 function focusFilter(src, items) {
   if (src.skip === 'pr') items = items.filter((i) => !isPrJunk(i.title));
   if (src.enOnly) items = items.filter((i) => !isForeign(i.title));
+  // linkFocus：综合新闻源只留链接里带指定栏目的（如 Arab News 的 /saudi-arabia、/business），世界新闻、足球直接丢掉
+  if (src.linkFocus) {
+    const lre = new RegExp(src.linkFocus, 'i');
+    items = items.filter((i) => lre.test(i.url || ''));
+  }
   if (!src.focus) return items;
   const re = new RegExp(src.focus === true ? FOCUS_ZH : src.focus, 'i');
   return items.filter((i) => re.test(i.title));

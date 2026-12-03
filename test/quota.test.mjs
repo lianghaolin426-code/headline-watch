@@ -171,3 +171,16 @@ test('press-release filter: drops foreign-language copies and law-firm ads, keep
   assert.ok(isPrJunk('SHAREHOLDER ALERT: Levi & Korsinsky, LLP Notifies Stockholders of an Investigation into the Fairness of the Sale'));
   assert.ok(isPrJunk('INVESTOR DEADLINE: Lennar Corporation (LEN) Investors with Substantial Losses May Seek to Lead Class Action'));
 });
+
+test('linkFocus keeps only items whose link is in the named sections', async () => {
+  const { runOnce } = await import('../src/index.js');
+  const db = d1();
+  const item = (t, path) => `<item><title>${t}</title><link>https://www.arabnews.com/node/${path}</link><guid>${path}</guid><pubDate>Sun, 22 Nov 2026 21:00:00 GMT</pubDate></item>`;
+  globalThis.fetch = async () =>
+    new Response(`<?xml version="1.0"?><rss version="2.0"><channel><title>x</title>${item('Aramco signs $2 billion deal', '1/business-economy')}${item('Saudi stock market index rises', '2/saudi-arabia')}${item('Oil prices fall in Europe market', '3/world')}${item('Club signs striker for record fee', '4/sport')}</channel></rss>`, { status: 200 });
+  const env = envWith(db, [{ type: 'rss', name: 'Arab News', url: 'https://www.arabnews.com/rss.xml', linkFocus: '/(saudi-arabia|ksa-today|business|economy)', focus: 'aramco|stock|oil|market' }]);
+  const r = await runOnce(env, { now: Date.UTC(2026, 10, 25, 4, 0), notify: false });
+  assert.equal(r.inserted, 2);
+  const titles = db.raw.prepare('SELECT title FROM items').all().map((x) => x.title).sort();
+  assert.deepEqual(titles, ['Aramco signs $2 billion deal', 'Saudi stock market index rises']);
+});
