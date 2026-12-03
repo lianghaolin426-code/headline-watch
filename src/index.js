@@ -1508,7 +1508,7 @@ const app = {
           ai: { enabled: cfg.aiOn && (!!env.AI || claudeOn(env)), provider: claudeOn(env) ? 'claude' : 'workers', tags: cfg.aiTags, threshold: cfg.threshold, weights: cfg.weights, usage: await usageRows(env) },
           claude: { enabled: claudeOn(env), model: env.CLAUDE_MODEL || CLAUDE_MODEL, translate: cfg.trProvider === 'claude', ...claudeState(), ...(await claudeUsage(env)) },
           notifyMode: cfg.notifyMode,
-          d1: await readsStatus(env).then((d) => (env.ADMIN_KEY && url.searchParams.get('admin') !== env.ADMIN_KEY ? { ...d, top_writes: undefined } : d)), // 按语句的写入统计只给管理员看
+          d1: await readsStatus(env).then((d) => (env.ADMIN_KEY && url.searchParams.get('admin') !== env.ADMIN_KEY ? { ...d, top_writes: undefined, top_reads: undefined } : d)), // 按语句的读写统计只给管理员看
           fulltext: (await metaGet(env, 'fulltext_health'))?.v || null,
           onlyNew: cfg.onlyNew.size ? (await metaGet(env, 'onlynew'))?.v || null : undefined,
           webpush: (await listSubscriptions(env)).map((x) => ({ min: x.min_score, mode: x.mode, quiet: x.quiet_from != null ? `${x.quiet_from}-${x.quiet_to} ${x.tz || ''}`.trim() : null, last_ok: x.last_ok, fails: x.fails, last_error: x.last_error })),

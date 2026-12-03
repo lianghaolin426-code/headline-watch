@@ -52,18 +52,33 @@ function noteSql(sql, n) {
   const k = sqlLabel(sql);
   WSQL.set(k, (WSQL.get(k) || 0) + n);
 }
-async function flushSql(raw, now) {
-  if (!WSQL.size || now - wsqlFlushed < 10 * 60_000) return;
-  wsqlFlushed = now;
-  const key = 'writes_sql:' + today(now);
-  const add = Object.fromEntries(WSQL);
-  WSQL.clear();
+// 读取同理，记到 'reads_sql:日期'（d1.top_reads）。SELECT 开头多半一样，标签取开头一段 + FROM 之后一段才分得清
+const RSQL = new Map();
+const readLabel = (sql) => {
+  const s = String(sql || '?').replace(/\s+/g, ' ').trim();
+  const f = s.search(/ FROM /i);
+  return f > 40 ? s.slice(0, 30) + '…' + s.slice(f, f + 80) : s.slice(0, 110);
+};
+function noteRead(sql, n) {
+  const k = readLabel(sql);
+  RSQL.set(k, (RSQL.get(k) || 0) + n);
+}
+async function mergeMeta(raw, key, map, now) {
+  if (!map.size) return;
+  const add = Object.fromEntries(map);
+  map.clear();
   try {
     const row = (await raw.prepare('SELECT v FROM meta WHERE k = ?').bind(key).all()).results?.[0];
     const cur = row ? JSON.parse(row.v) : {};
     for (const [k, n] of Object.entries(add)) cur[k] = (cur[k] || 0) + n;
     await raw.prepare('INSERT INTO meta (k, v, updated) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated = excluded.updated').bind(key, JSON.stringify(cur), now).run();
   } catch {}
+}
+async function flushSql(raw, now) {
+  if ((!WSQL.size && !RSQL.size) || now - wsqlFlushed < 10 * 60_000) return;
+  wsqlFlushed = now;
+  await mergeMeta(raw, 'writes_sql:' + today(now), WSQL, now);
+  await mergeMeta(raw, 'reads_sql:' + today(now), RSQL, now);
 }
 
 /** 包一层 env.DB：每条查询的 rows_read 记到本实例的计数里 */
@@ -75,6 +90,7 @@ export function guard(env, kind) {
     S.writes[kind] += meta?.rows_written || 0;
     S.queries[kind]++;
     if (meta?.rows_written) noteSql(sql, meta.rows_written);
+    if (meta?.rows_read) noteRead(sql, meta.rows_read);
   };
   const wrap = (st, sql) => ({
     __st: st,
@@ -273,13 +289,19 @@ export async function readsStatus(env, now = Date.now()) {
   // 写入量（今天，已记账的部分；最多差一分钟）
   const writes = days.filter((d) => d.day === b.day).reduce((n, d) => n + (d.writes || 0), 0);
   let top_writes = null;
+  let top_reads = null;
   if (!dbBlocked(now)) {
     try {
-      const row = (await (env.__raw || env.DB).prepare('SELECT v FROM meta WHERE k = ?').bind('writes_sql:' + b.day).all()).results?.[0];
-      if (row) top_writes = Object.entries(JSON.parse(row.v)).sort((x, y) => y[1] - x[1]).slice(0, 15);
+      const rows = (await (env.__raw || env.DB).prepare('SELECT k, v FROM meta WHERE k IN (?, ?)').bind('writes_sql:' + b.day, 'reads_sql:' + b.day).all()).results || [];
+      const top = (k) => {
+        const row = rows.find((r) => r.k === k + b.day);
+        return row ? Object.entries(JSON.parse(row.v)).sort((x, y) => y[1] - x[1]).slice(0, 15) : null;
+      };
+      top_writes = top('writes_sql:');
+      top_reads = top('reads_sql:');
     } catch {}
   }
-  return { ...b, top_writes, writes, writes_limit: DAILY_WRITE_LIMIT, writes_pct: Math.round((writes / DAILY_WRITE_LIMIT) * 1000) / 10, blocked_until: S.blockedUntil || null, last_error: S.lastError || null, days };
+  return { ...b, top_writes, top_reads, writes, writes_limit: DAILY_WRITE_LIMIT, writes_pct: Math.round((writes / DAILY_WRITE_LIMIT) * 1000) / 10, blocked_until: S.blockedUntil || null, last_error: S.lastError || null, days };
 }
 
 /**
