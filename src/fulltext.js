@@ -287,12 +287,18 @@ export async function fullTextSelfTest(env, { now = Date.now(), fetcher = fetch,
   const k = Math.floor((now % 86_400_000) / 60_000) - c.testAt;
   if (k < 0 || k >= names.length) return null;
   const source = names[k];
-  const it = (await env.DB.prepare('SELECT id, source, title, url FROM items WHERE source = ? AND url IS NOT NULL ORDER BY ts DESC LIMIT 1').bind(source).all()).results?.[0];
+  // 最新一篇可能本来就很短（快讯式短文、持股变动表）：最多试最近 3 篇，有一篇读到就算正常；被拒绝或 robots 就不再试
+  const its = (await env.DB.prepare('SELECT id, source, title, url FROM items WHERE source = ? AND url IS NOT NULL ORDER BY ts DESC LIMIT 3').bind(source).all()).results || [];
+  const it = its[0];
   const health = (await metaGet(env, 'fulltext_health'))?.v || {};
   const prev = health[source] || { fails: 0 };
   if (!it) health[source] = { ok: false, err: 'no_item', at: now, fails: prev.fails || 0 };
   else {
-    const r = await readAndStore(env, it, { fetcher, now, chars: c.chars });
+    let r;
+    for (const x of its) {
+      r = await readAndStore(env, x, { fetcher, now, chars: c.chars });
+      if (r.ok || !['short', 'paywall'].includes(r.error)) break;
+    }
     health[source] = r.ok ? { ok: true, len: r.len, at: now, fails: 0 } : { ok: false, err: String(r.error || '') + (r.status ? ' ' + r.status : ''), len: r.len || 0, at: now, fails: (prev.fails || 0) + 1 };
   }
   for (const n of Object.keys(health)) if (!c.sources.has(n)) delete health[n];
