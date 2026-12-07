@@ -45,7 +45,7 @@ Second job, display titles. Lines whose number is followed by * need a display t
 Reply with JSON only: {"groups": [[numbers of one event], ...], "titles": [[number, "zh title", "English title"], ...]}. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
 
 /** 标题里带着某个交易时段或具体涨跌幅，说的是一时的行情而不是这件事 */
-export const snapTitle = (t) => /盘前|盘后|盘中|\d+(\.\d+)?%|pre-?market|after-?hours/i.test(String(t || ''));
+export const snapTitle = (t) => /夜盘|盘前|盘后|盘中|\d+(\.\d+)?%|pre-?market|after-?hours|overnight (trading|session)/i.test(String(t || ''));
 const squash = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const topicKey = (t) => String(t || '').split('|')[0].trim().toLowerCase();
 const tickerSet = (t) => new Set(String(t || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean));
