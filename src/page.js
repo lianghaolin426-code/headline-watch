@@ -126,7 +126,7 @@ button.trs{text-decoration:underline;text-underline-offset:3px}
 .mtl .dzu .sg.k-open{height:20px;background:var(--ink)}.mtl .sg.k-open.lv{background:var(--ok)}.mtl .dzd .sg.k-open{background:var(--ink)}.mtl .dzd .sg.k-open.lv{background:var(--ok)}
 .mtl .lb{position:absolute;white-space:nowrap;font-size:10.5px;line-height:1;letter-spacing:.06em;color:var(--ink3);padding-inline-start:1px}
 .mtl .lb.k-night{bottom:9px}.mtl .lb.k-pre,.mtl .lb.k-post{bottom:15px}.mtl .lb.k-open{bottom:25px;color:var(--ink);font-weight:700}
-.mtl .lb.hide{visibility:hidden}
+.mtl .lb.hide,.mtl .gut .g3.hide{visibility:hidden}
 .mtl .ov{position:absolute;top:2px;height:calc(var(--up) + var(--dn) + 6px);background:color-mix(in srgb,var(--blue) 11%,transparent);border-inline:1px solid color-mix(in srgb,var(--blue) 60%,transparent)}
 .mtl .seam{position:absolute;top:var(--up);height:3px;background:var(--blue)}
 .mtl .ovl{position:absolute;top:-12px;height:11px;display:flex;justify-content:center;white-space:nowrap;font-size:10.5px;font-weight:700;line-height:1;letter-spacing:.1em;color:var(--blue);pointer-events:none}
@@ -139,6 +139,19 @@ button.trs{text-decoration:underline;text-underline-offset:3px}
 .mtl .ax .r2{top:14px}.mtl .ax span.r2:before{top:-20px;height:18px}.mtl .ax span.r2s:before{top:-5px;height:3px}
 .mtl .ax .nl em.tz{font-style:normal;font-weight:500;color:var(--ink4);cursor:help}.mtl .ax .nl{color:var(--red);font-weight:700;z-index:2}.mtl .ax .hide{visibility:hidden}
 .mtl .tk{position:absolute;top:calc(var(--up) + 2px);width:1px;height:3px;background:var(--ink4);opacity:.5}
+.mtl{--us:#0072B2;--sa:#009E73;--ust:#00639B;--sat:#007F5C;--gold:#E69F00;--goldt:#946300}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .mtl{--us:#8DB0EC;--sa:#4CC2A2;--ust:#8DB0EC;--sat:#4CC2A2;--gold:#E3B34F;--goldt:#E3B34F}}
+:root[data-theme=dark] .mtl{--us:#8DB0EC;--sa:#4CC2A2;--ust:#8DB0EC;--sat:#4CC2A2;--gold:#E3B34F;--goldt:#E3B34F}
+.mtl .gut .g1{color:var(--ust)}.mtl .gut .g2{color:var(--sat)}
+.mtl .dzu .sg.k-night{background:color-mix(in srgb,var(--us) 34%,var(--bg))}
+.mtl .dzu .sg.k-pre,.mtl .dzu .sg.k-post{background:color-mix(in srgb,var(--us) 62%,var(--bg))}
+.mtl .dzu .sg.k-open{background:var(--us)}.mtl .dzd .sg.k-open{background:var(--sa)}
+.mtl .dzu .sg.k-open.lv{background:var(--us)}.mtl .dzd .sg.k-open.lv{background:var(--sa)}
+.mtl .sg.lv:not(.past)::before{content:'';position:absolute;z-index:4;inset-inline-start:-4.5px;top:calc(50% - 4.5px);width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px var(--bg),0 0 0 5px color-mix(in srgb,var(--ok) 30%,transparent)}
+.mtl .dz{z-index:4}.mtl .seam{z-index:5}
+.mtl .lb.k-open{color:var(--ust)}
+.mtl .ov{background:color-mix(in srgb,var(--gold) 20%,transparent);border-inline:1px solid color-mix(in srgb,var(--gold) 80%,transparent)}
+.mtl .seam{background:var(--gold)}.mtl .ovl{color:var(--goldt)}
 .rnote{font-size:10.5px;color:var(--ink4);margin-top:2px}
 [dir=rtl] .mast p,[dir=rtl] .mkick,[dir=rtl] .ear .eh,[dir=rtl] .kick,[dir=rtl] .sec,[dir=rtl] .lbl{letter-spacing:0}
 .tabs{position:sticky;top:calc(47px + env(safe-area-inset-top));z-index:19;background:var(--bar);-webkit-backdrop-filter:blur(18px) saturate(1.4);backdrop-filter:blur(18px) saturate(1.4)}
@@ -1784,6 +1797,8 @@ function renderTL(now){var el=$('mtl');if(!el)return;
   [].slice.call(el.querySelectorAll('.ax span')).sort(function(a,b){return a.dataset.p-b.dataset.p}).forEach(function(u){var r=u.getBoundingClientRect(),n=0;
     for(;n<2;n++){if(!rows[n].some(function(q){return r.left<q.right+gap&&r.right>q.left-gap}))break;}
     if(n>1){u.classList.add('hide');return;}rows[n].push(r);if(n){u.classList.add('r2');used2=true;var c=(r.left+r.right)/2;if(rows[0].some(function(q){return c>q.left-3&&c<q.right+3}))u.classList.add('r2s');}});
+  // 手机上时区名放在左边第二行；第二行最左边有时间数字时会叠在一起，这时把时区名藏掉
+  var g3=el.querySelector('.gut .g3');if(g3&&used2){var gr=g3.getBoundingClientRect();if(rows[1].some(function(q){return q.left<gr.right+gap&&q.right>gr.left-gap}))g3.classList.add('hide');}
   tr.classList.toggle('r2',used2);}
 var EARS={};
 function renderClocks(){var now=Date.now();renderTL(now);[['earUS','ny',MK.us],['earSA','ry',MK.sa]].forEach(function(a){var h=earHtml(a[1],a[2],now);if(EARS[a[0]]===h)return;EARS[a[0]]=h;var el=$(a[0]);el.innerHTML=h;var u=el.querySelector('u.open');if(u)u.style.setProperty('--d','-'+(now%3000)+'ms');});}
