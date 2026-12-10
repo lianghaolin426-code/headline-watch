@@ -99,6 +99,8 @@ export function resolveStory(raw, known = []) {
   if (!x || /^(none|null|n\/a|-)$/i.test(x)) return '';
   const m = x.match(/^S\s?(\d{1,3})(?![\p{L}\p{N}])/iu);
   if (m) return known[+m[1] - 1] || '';
+  // 模型偶尔照抄格式占位（"S?"、"S"），不能当成事件名，否则不相干的消息会聚到这个名字下
+  if (/^S\s?[\d?？]*$/i.test(x)) return '';
   x = x.replace(/[。.，,；;：:]+$/, '').slice(0, 24);
   if (x.length < 2) return '';
   return sameStory(x, known) || x;
