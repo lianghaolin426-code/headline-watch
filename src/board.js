@@ -757,6 +757,7 @@ export async function applyDeskRun(env, run, { now = Date.now() } = {}) {
     const now2 = (await env.DB.prepare("SELECT name, members FROM events WHERE gone = 0 AND kind = 'g' AND name NOT LIKE 'g:s:%' AND created > ?").bind(now - 6 * 24 * H).all()).results;
     const other = new Set(now2.flatMap((r) => safeJson(r.members, []).map((m) => resolveAlias(m, alias))));
     for (const g of groups.filter((r) => String(r.name).startsWith('g:s:'))) {
+      if (reuse.has(g.id)) continue; // 用户表过态的主线行不动
       const mem = safeJson(g.members, []).map((m) => resolveAlias(m, alias));
       const keep = mem.filter((m) => !other.has(m));
       if (keep.length === mem.length) continue;
