@@ -349,6 +349,7 @@ test('stories: scoring files each headline under a specific event', async () => 
   assert.equal(resolveStory('s1', known), known[0]);
   assert.equal(resolveStory('S?', known), '');
   assert.equal(resolveStory('S', known), '');
+  assert.equal(resolveStory('S?国会临时拨款法案谈判陷僵局', known), '国会临时拨款法案谈判陷僵局');
   assert.equal(resolveStory('S7', known), '');
   assert.equal(resolveStory('“黄仁勋 复任英伟达CEO”。', known), known[0]);
   assert.equal(resolveStory('赛诺菲收购Insmed', known), '赛诺菲收购Insmed');
