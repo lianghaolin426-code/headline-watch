@@ -17,6 +17,7 @@ export function mergeConfig(env) {
     maxList: Number(env.EVENT_MERGE_MAX || 90), // 一次最多给模型看多少件事
     file: env.EVENT_FILE !== 'false', // 顺带把没归进事件的消息挂到已有事件上（2026-12-03 试行一周）
     maxLoose: Number(env.EVENT_FILE_MAX || 40), // 一次最多带多少条没名字的消息
+    lines: env.EVENT_LINES !== 'false', // 同一条主线的几个进展在事件榜上收成一行（2026-12-11 试行一周）
   };
 }
 
@@ -25,13 +26,14 @@ The earlier step looked at one headline at a time, so the same event often got s
 
 Same event (merge):
 - the same action or announcement worded differently (Apple pulls MiniMax's chatbot / Apple removes MiniMax AI app over child safety);
-- an action and the direct responses to it within about a day: official statements, protests or retaliation threats by the parties it targets, a defence of it, and the market move it caused (a new US tariff plan, Japan's protest, Singapore's disappointment, China's response and "stocks fall on the tariff plan" are one event; a CEO's reinstatement and a politician defending that reinstatement are one event);
+- an action and the direct responses to it within about a day: official statements, protests or retaliation threats by the parties it targets, a defence of it, comments on it, and the market move it caused (a new US tariff plan, Japan's protest, Singapore's disappointment, China's response and "stocks fall on the tariff plan" are one event; a CEO's reinstatement and a politician defending that reinstatement are one event);
 - later re-reports and added detail about the same thing (Musk says every American child gets two SpaceX shares / Musk says SpaceX shares will be transferred to US children);
 - small reaction lines (1 to 3 reports) around one big event: tributes, comments by public figures or executives, look-backs written because of it, and market moves the reports put down to it (Warren Buffett dies / Tim Cook mourns Buffett / Buffett's best investments recalled / tech stocks fall after Buffett's death are one event). A NEW action by someone is not a reaction and stays apart (Berkshire's new CEO announces a buyback; a lawsuit filed against Berkshire).
 
 "(no event)" lines: put each one in the group of the named event it reports on, by the rules above, or leave it out. Never make a group of "(no event)" lines only.
 
 Different events (keep apart):
+- a NEW action, filing, decision or disclosure inside a running affair is its own event, even when the same company and people are involved: in the Nvidia affair, "Nvidia files its late 10-Q", "Nvidia cuts Huang's pay to $1", "Nvidia discloses $2.4B of Hopper sales to China" and "Huang to testify before Congress" are four events, not one (list them under "lines", below);
 - two separate actions about the same company, person or theme (Nvidia halts chip deliveries to Southeast Asia vs Jensen Huang returns as CEO; an FCC licence for SpaceX vs Musk giving SpaceX shares to children);
 - the same kind of thing happening to different subjects with no common trigger (two unrelated central bank decisions);
 - a general theme or market wrap and a specific event inside it.
@@ -40,9 +42,11 @@ When unsure, keep them apart.
 
 Put an action and ALL of its responses in ONE group, not several: if a tariff plan drew protests from four countries, that is one group of five or more lines, not pairs. Before answering, check each group: could one newspaper article with one headline cover every line in it? If not, split it or drop the odd line.
 
-Second job, display titles. Lines whose number is followed by * need a display title (new events, or events whose old title went stale). For each of them write a short display title an editor can scan in a list: "zh" in Simplified Chinese, at most 16 characters, a complete phrase that says who did what (never cut off mid-word, no trailing punctuation); "en" in English, at most 9 words, headline style. Base them on the name and the sample headline only; add no facts. Name the event, not one moment of its price: no trading-session words (盘前, 盘后, 盘中, premarket, after-hours) and no exact percentages or prices; when the sample gives the cause of a price move, put the cause in ("Cerebras联手英伟达股价大涨" / "Cerebras soars on Nvidia inference deal", not "Cerebras盘前大涨15%").
+Second job, storylines. Some separate events are developments of one running affair that an editor follows as one storyline (the four Nvidia events above; a court case and the later ruling in it; a takeover bid, the target's rejection and a raised bid). List each such set under "lines" with a short storyline title ("zh" at most 16 characters, "en" at most 9 words) naming the affair, not one development. Only events that are clearly part of the same affair, with the same company, person or deal at its centre; never events that merely share a theme (two different AI chip deals), a sector or a country. Use numbers of named lines only (not "(no event)"), at least two per storyline, every number in at most one storyline. When unsure, leave it out.
 
-Reply with JSON only: {"groups": [[numbers of one event], ...], "titles": [[number, "zh title", "English title"], ...]}. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
+Third job, display titles. Lines whose number is followed by * need a display title (new events, or events whose old title went stale). For each of them write a short display title an editor can scan in a list: "zh" in Simplified Chinese, at most 16 characters, a complete phrase that says who did what (never cut off mid-word, no trailing punctuation); "en" in English, at most 9 words, headline style. Base them on the name and the sample headline only; add no facts. Name the event, not one moment of its price: no trading-session words (盘前, 盘后, 盘中, premarket, after-hours) and no exact percentages or prices; when the sample gives the cause of a price move, put the cause in ("Cerebras联手英伟达股价大涨" / "Cerebras soars on Nvidia inference deal", not "Cerebras盘前大涨15%").
+
+Reply with JSON only: {"groups": [[numbers of one event], ...], "lines": [{"n": [numbers], "zh": "storyline title", "en": "storyline title"}], "titles": [[number, "zh title", "English title"], ...]}. "lines": [] when there are none. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
 
 /** 标题里带着某个交易时段或具体涨跌幅，说的是一时的行情而不是这件事 */
 export const snapTitle = (t) => /夜盘|盘前|盘后|盘中|\d+(\.\d+)?%|pre-?market|after-?hours|overnight (trading|session)/i.test(String(t || ''));
@@ -143,6 +147,32 @@ export function parseTitles(text, list) {
   return out;
 }
 
+/** 解析模型给的主线：[{ idx: [清单下标], zh, en }]；只要有名字的行，至少两件，每件只进一条主线 */
+export function parseLines(text, list) {
+  const m = String(text || '').match(/\{[\s\S]*\}/);
+  if (!m) return [];
+  let j;
+  try {
+    j = JSON.parse(m[0]);
+  } catch {
+    return [];
+  }
+  const used = new Set();
+  const out = [];
+  const tidy = (x, n) => String(x || '').replace(/[<>|]/g, '').replace(/\s+/g, ' ').replace(/[。.，,；;：:]+$/, '').trim().slice(0, n);
+  for (const l of Array.isArray(j.lines) ? j.lines : []) {
+    const idx = [];
+    for (const x of Array.isArray(l?.n) ? l.n : []) {
+      const k = Number(x) - 1;
+      if (Number.isInteger(k) && k >= 0 && k < list.length && !list[k].item && !used.has(k)) idx.push(k);
+    }
+    if (idx.length < 2) continue;
+    idx.forEach((k) => used.add(k));
+    out.push({ idx, zh: tidy(l.zh, 22), en: tidy(l.en, 90) });
+  }
+  return out;
+}
+
 /** 解析模型的回答：[[1,3],[2,5,6]]；编号越界、重复的丢掉，只剩一个的组丢掉 */
 export function parseGroups(text, n) {
   const m = String(text || '').match(/\{[\s\S]*\}/);
@@ -229,6 +259,71 @@ async function followMerge(env, canon, aliases) {
   } catch {}
 }
 
+/**
+ * 主线：模型说是同一条主线的几件事，换成并完之后的名字；每件都要和主线里最大的那件有共同之处（同股票，或名字和样例里有不常见的共同词），否则不收。
+ * 返回 [{ members: [事件名], zh, en }]
+ */
+export function planLines(list, lines, merges = []) {
+  const to = new Map();
+  for (const m of merges) for (const a of m.aliases) to.set(a, m.canon);
+  const byName = new Map(list.map((s) => [s.name, s]));
+  const common = commonGrams(list);
+  const out = [];
+  for (const l of lines) {
+    const names = [...new Set(l.idx.map((k) => to.get(list[k].name) || list[k].name))];
+    const items = names.map((n) => byName.get(n)).filter(Boolean);
+    if (items.length < 2) continue;
+    const big = items.slice().sort((a, b) => b.n - a.n || b.max - a.max)[0];
+    const ok = items.filter((s) => s === big || s.tickers.some((t) => big.tickers.includes(t)) || plausible(big, s, common));
+    if (ok.length >= 2) out.push({ members: ok.map((s) => s.name), zh: l.zh, en: l.en });
+  }
+  return out;
+}
+
+/**
+ * 把主线写成事件榜上的一行（events 表里 kind='g'、名字 'g:s:…'，页面上就是“包含 N 件事”的那种行）。
+ * 不碰用户的东西：成员已经在手动合并或选题会的行里、或者自己那一行用户表过态（关注、决定写、不写……）的，不收进来；
+ * 用户拆开过的两件事不再连到一起。已有的主线行只往里加，不改状态。
+ */
+async function applyLines(env, lines, now) {
+  let n = 0;
+  try {
+    const rows = (await env.DB.prepare("SELECT id, name, kind, members, state FROM events WHERE gone = 0 AND created > ? ORDER BY id DESC LIMIT 500").bind(now - 6 * 24 * H).all()).results;
+    const claimed = new Map();
+    for (const r of rows) if (r.kind === 'g') for (const m of safeList(r.members)) if (!claimed.has(m)) claimed.set(m, r);
+    const marked = new Set(rows.filter((r) => r.kind !== 'g' && r.state && r.state !== 'new').map((r) => r.name));
+    const splits = (await env.DB.prepare("SELECT note FROM ev_log WHERE act = 'split' AND ts > ? LIMIT 200").bind(now - 7 * 24 * H).all()).results.map((x) => safeList(x.note));
+    const apart = (a, b) => splits.some((s) => s.includes(a) && s.includes(b));
+    for (const l of lines) {
+      const own = l.members.map((m) => claimed.get(m)).find((r) => r && String(r.name).startsWith('g:s:'));
+      let mem = l.members.filter((m) => !marked.has(m) && (!claimed.has(m) || claimed.get(m) === own));
+      if (own) mem = [...new Set(safeList(own.members).concat(mem))];
+      // 用户拆开过的：和已在行里的任何一件拆开过，就不加
+      const keep = [];
+      for (const m of mem) if (!keep.some((k) => apart(k, m))) keep.push(m);
+      if (keep.length < 2) continue;
+      if (own) {
+        if (keep.length === safeList(own.members).length) continue;
+        await env.DB.prepare('UPDATE events SET members = ? WHERE id = ?').bind(JSON.stringify(keep.slice(0, 8)), own.id).run();
+      } else {
+        const name = 'g:s:' + now + ':' + n;
+        await env.DB.prepare("INSERT INTO events (name, kind, members, title, title_en, state, created) VALUES (?, 'g', ?, ?, ?, 'new', ?)").bind(name, JSON.stringify(keep.slice(0, 8)), l.zh || null, l.en || null, now).run();
+      }
+      for (const m of keep) claimed.set(m, own || { name: 'g:s:new', members: '[]' });
+      n++;
+    }
+  } catch {}
+  return n;
+}
+const safeList = (s) => {
+  try {
+    const v = JSON.parse(s || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+
 /** 用户在事件页“移出”过的消息（ev_log 里 act='move'，note 是“消息id | 原事件名”） */
 async function movedOut(env, since) {
   try {
@@ -279,7 +374,8 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   if (!groups) return { ok: false, error: 'no_answer', list: list.length, fresh: fresh.length };
   const merges = planMerges(list, groups);
   const got = parseTitles(res.text, list);
-  if (dry) return { ok: true, dry: true, list: list.length, fresh: fresh.length, loose: loose.length, merges, titles: got, names: list.map((s) => `${s.name} (${s.n})`) };
+  const lines = c.lines ? planLines(list, parseLines(res.text, list), merges) : [];
+  if (dry) return { ok: true, dry: true, list: list.length, fresh: fresh.length, loose: loose.length, merges, lines, titles: got, names: list.map((s) => `${s.name} (${s.n})`) };
   for (const k of Object.keys(got)) if (!k.startsWith('~')) titles[k] = { ...got[k], at: now };
   // 这次问了但没给标题的，记一笔，免得每一轮都为它再问一次
   for (const k of untitled) if (!titles[k]) titles[k] = { at: now };
@@ -310,6 +406,7 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
       if (!have) await env.DB.prepare('UPDATE briefs SET key = ? WHERE key = ?').bind('~' + m.canon, '~' + m.aliases[0]).run();
     } catch {}
   }
+  const linked = lines.length ? await applyLines(env, lines, now) : 0;
   for (const s of named) seen[s.name] = now;
   for (const k of Object.keys(offered)) if (now - offered[k] > (c.windowH + 12) * H) delete offered[k];
   for (const k of Object.keys(seen)) if (now - seen[k] > (c.windowH + 12) * H) delete seen[k];
@@ -318,5 +415,5 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   await metaSet(env, 'story_alias', { seen, alias, titles }, now);
   await metaSet(env, 'story_offered', offered, now);
   aliasMemo = { at: now, map: alias };
-  return { ok: true, list: list.length, fresh: fresh.length, merges, moved, filed };
+  return { ok: true, list: list.length, fresh: fresh.length, merges, moved, filed, linked };
 }

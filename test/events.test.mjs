@@ -166,3 +166,44 @@ test('mergeStories files storyless items and small reactions into the big event,
   const again = await mergeStories(env, { now: NOW + 600_000, dry: true });
   assert.ok(!again.loose);
 });
+
+test('mergeStories links developments of one affair into one board row, keeps them as separate events, and respects splits and the editor marks', async () => {
+  claudeReset();
+  _resetAlias();
+  const DB = d1();
+  DB.raw.exec("CREATE TABLE IF NOT EXISTS ev_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, ev INTEGER NOT NULL, name TEXT, act TEXT NOT NULL, note TEXT, snap TEXT)");
+  DB.raw.exec("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'e', members TEXT, title TEXT, title_en TEXT, state TEXT NOT NULL DEFAULT 'new', state_ts INTEGER, note TEXT, seen INTEGER, created INTEGER, topic TEXT, gone INTEGER NOT NULL DEFAULT 0)");
+  const ins = DB.raw.prepare("INSERT INTO items (id, source, title, body, url, ts, seen_at, score, topic, tickers, story, score_by, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', 'f')");
+  const rows = [
+    ['a', 'Nvidia files late 10-Q', 9, 'Nvidia|英伟达', 'NVDA', '英伟达提交迟交的季报'],
+    ['b', 'Nvidia 10-Q filed after delay', 8, 'Nvidia|英伟达', 'NVDA', '英伟达提交迟交的季报'],
+    ['c', 'Nvidia cuts Huang pay to $1', 8, 'Nvidia|英伟达', 'NVDA', '黄仁勋年薪降至1美元'],
+    ['d', 'Nvidia discloses Hopper China sales', 7, 'Nvidia|英伟达', 'NVDA', '英伟达披露对华Hopper销售'],
+    ['e', 'Fed raises rates', 9, 'Fed|美联储', '', '美联储加息25个基点'],
+  ];
+  rows.forEach(([id, title, score, topic, tk, story], k) => ins.run(id, 'CNBC', title, '', 'https://x/' + id, NOW - 3_600_000 + k * 1000, NOW, score, topic, tk, story));
+  // 用户表过态的那件不收；拆开过的两件不连
+  DB.raw.prepare("INSERT INTO events (name, kind, state, created) VALUES ('英伟达披露对华Hopper销售', 'e', 'follow', ?)").run(NOW);
+  const env = { DB, CLAUDE_CLIENT: claude('{"groups": []}') };
+  const dry = await mergeStories(env, { now: NOW, dry: true });
+  const order = dry.names.map((n) => n.replace(/ \(\d+\)$/, ''));
+  const idx = (p) => order.findIndex((n) => n.startsWith(p)) + 1;
+  env.CLAUDE_CLIENT = claude(JSON.stringify({ groups: [], lines: [{ n: [idx('英伟达提交'), idx('黄仁勋年薪'), idx('英伟达披露'), idx('美联储')], zh: '英伟达季报风波', en: 'Nvidia filing saga' }] }));
+  const r = await mergeStories(env, { now: NOW });
+  assert.equal(r.linked, 1);
+  const g = DB.raw.prepare("SELECT * FROM events WHERE name LIKE 'g:s:%'").get();
+  assert.deepEqual(JSON.parse(g.members).sort(), ['英伟达提交迟交的季报', '黄仁勋年薪降至1美元'].sort());
+  assert.equal(g.title, '英伟达季报风波');
+  // 消息本身的事件名不变
+  assert.equal(DB.raw.prepare("SELECT story FROM items WHERE id = 'c'").get().story, '黄仁勋年薪降至1美元');
+  // 用户把这一行拆开后，下一轮不再连回去
+  DB.raw.prepare('UPDATE events SET gone = 1 WHERE id = ?').run(g.id);
+  DB.raw.prepare("INSERT INTO ev_log (ts, ev, name, act, note) VALUES (?, ?, ?, 'split', ?)").run(NOW + 1000, g.id, g.name, g.members);
+  ins.run('f', 'CNBC', 'Huang pay cut draws criticism', '', 'https://x/f', NOW, NOW, 6, 'Nvidia|英伟达', 'NVDA', '黄仁勋降薪引批评');
+  const dry2 = await mergeStories(env, { now: NOW + 700_000, dry: true });
+  const o2 = dry2.names.map((n) => n.replace(/ \(\d+\)$/, ''));
+  const i2 = (p) => o2.findIndex((n) => n.startsWith(p)) + 1;
+  env.CLAUDE_CLIENT = claude(JSON.stringify({ groups: [], lines: [{ n: [i2('英伟达提交'), i2('黄仁勋年薪')], zh: '英伟达季报风波', en: 'x' }] }));
+  const r2 = await mergeStories(env, { now: NOW + 700_000 });
+  assert.equal(r2.linked, 0);
+});

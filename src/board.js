@@ -652,7 +652,9 @@ export async function evAct(env, { id, act, state, note = '', item, snap = null,
   if (act === 'split') {
     if (row.kind !== 'g') return { ok: false, error: 'no_event' };
     await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(row.id).run();
-    await log('split', '');
+    // 记下拆开的是哪几件，自动的主线不会再把它们连回去
+    const al = await storyAlias(env, now).catch(() => ({}));
+    await log('split', JSON.stringify(safeJson(row.members, []).map((m) => resolveAlias(m, al)).slice(0, 8)));
     return { ok: true };
   }
   if (act === 'state') {
@@ -747,7 +749,7 @@ export async function applyDeskRun(env, run, { now = Date.now() } = {}) {
     }
   }
   // 没动过的旧合并行解散
-  for (const g of groups) if (!reuse.has(g.id) && !String(g.name).startsWith(`g:${run.id}:`) && !String(g.name).startsWith('g:m:')) await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(g.id).run();
+  for (const g of groups) if (!reuse.has(g.id) && !String(g.name).startsWith(`g:${run.id}:`) && !String(g.name).startsWith('g:m:') && !String(g.name).startsWith('g:s:')) await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(g.id).run();
   return { made, tagged };
 }
 
