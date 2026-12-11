@@ -290,20 +290,23 @@ async function applyLines(env, lines, now) {
   try {
     const rows = (await env.DB.prepare("SELECT id, name, kind, members, state FROM events WHERE gone = 0 AND created > ? ORDER BY id DESC LIMIT 500").bind(now - 6 * 24 * H).all()).results;
     const claimed = new Map();
-    for (const r of rows) if (r.kind === 'g') for (const m of safeList(r.members)) if (!claimed.has(m)) claimed.set(m, r);
+    // 手动合并、选题会的行优先：先登记它们，主线行只拿还没被拿走的
+    const gr = rows.filter((r) => r.kind === 'g');
+    for (const r of [...gr.filter((r) => !String(r.name).startsWith('g:s:')), ...gr.filter((r) => String(r.name).startsWith('g:s:'))]) for (const m of safeList(r.members)) if (!claimed.has(m)) claimed.set(m, r);
     const marked = new Set(rows.filter((r) => r.kind !== 'g' && r.state && r.state !== 'new').map((r) => r.name));
     const splits = (await env.DB.prepare("SELECT note FROM ev_log WHERE act = 'split' AND ts > ? LIMIT 200").bind(now - 7 * 24 * H).all()).results.map((x) => safeList(x.note));
     const apart = (a, b) => splits.some((s) => s.includes(a) && s.includes(b));
     for (const l of lines) {
       const own = l.members.map((m) => claimed.get(m)).find((r) => r && String(r.name).startsWith('g:s:'));
       let mem = l.members.filter((m) => !marked.has(m) && (!claimed.has(m) || claimed.get(m) === own));
-      if (own) mem = [...new Set(safeList(own.members).concat(mem))];
+      if (own) mem = [...new Set(safeList(own.members).concat(mem))].filter((m) => !claimed.has(m) || claimed.get(m) === own);
       // 用户拆开过的：和已在行里的任何一件拆开过，就不加
       const keep = [];
       for (const m of mem) if (!keep.some((k) => apart(k, m))) keep.push(m);
       if (keep.length < 2) continue;
       if (own) {
-        if (keep.length === safeList(own.members).length) continue;
+        const before = safeList(own.members);
+        if (keep.length === before.length && keep.every((m) => before.includes(m))) continue;
         await env.DB.prepare('UPDATE events SET members = ? WHERE id = ?').bind(JSON.stringify(keep.slice(0, 8)), own.id).run();
       } else {
         const name = 'g:s:' + now + ':' + n;

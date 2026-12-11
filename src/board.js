@@ -277,7 +277,9 @@ async function eventRows(env, now) {
 /** 把消息按事件归拢：{ name → { items, parts: { 成员事件名 → 条数 } } }。合并事件的成员都归到那一行下面 */
 export function groupItems(rows, alias, evRows) {
   const claim = new Map();
-  for (const r of evRows) if (r.kind === 'g') for (const m of safeJson(r.members, [])) claim.set(resolveAlias(m, alias), r.name);
+  // 自动主线行（g:s:）先登记，手动合并和选题会的行后登记、覆盖它：同一件事两边都有时归用户和选题会那一行
+  const gs = evRows.filter((r) => r.kind === 'g');
+  for (const r of [...gs.filter((r) => String(r.name).startsWith('g:s:')), ...gs.filter((r) => !String(r.name).startsWith('g:s:'))]) for (const m of safeJson(r.members, [])) claim.set(resolveAlias(m, alias), r.name);
   const by = new Map();
   for (const r of rows) {
     const story = r.story ? resolveAlias(r.story, alias) : (r.score || 0) >= 8 ? 'i:' + r.id : '';
@@ -750,6 +752,18 @@ export async function applyDeskRun(env, run, { now = Date.now() } = {}) {
   }
   // 没动过的旧合并行解散
   for (const g of groups) if (!reuse.has(g.id) && !String(g.name).startsWith(`g:${run.id}:`) && !String(g.name).startsWith('g:m:') && !String(g.name).startsWith('g:s:')) await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(g.id).run();
+  // 自动主线行里被选题会拿走的成员去掉，剩不到两件的主线行收起来
+  try {
+    const now2 = (await env.DB.prepare("SELECT name, members FROM events WHERE gone = 0 AND kind = 'g' AND name NOT LIKE 'g:s:%' AND created > ?").bind(now - 6 * 24 * H).all()).results;
+    const other = new Set(now2.flatMap((r) => safeJson(r.members, []).map((m) => resolveAlias(m, alias))));
+    for (const g of groups.filter((r) => String(r.name).startsWith('g:s:'))) {
+      const mem = safeJson(g.members, []).map((m) => resolveAlias(m, alias));
+      const keep = mem.filter((m) => !other.has(m));
+      if (keep.length === mem.length) continue;
+      if (keep.length >= 2) await env.DB.prepare('UPDATE events SET members = ? WHERE id = ?').bind(JSON.stringify(keep), g.id).run();
+      else await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(g.id).run();
+    }
+  } catch {}
   return { made, tagged };
 }
 

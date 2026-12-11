@@ -272,3 +272,15 @@ test('board: "maybe a follow-up of something written" can be confirmed or reject
   assert.equal(t.wr.fu, undefined);
   assert.equal((await evAct(env, { id: t.rank, act: 'fu', note: 'maybe', item: 1 })).ok, false);
 });
+
+test('groupItems: manual and meeting rows win over automatic storyline rows for the same event', async () => {
+  const { groupItems } = await import('../src/board.js');
+  const rows = [{ id: 'a', story: 'X', ts: 1, score: 7 }, { id: 'b', story: 'Y', ts: 2, score: 7 }];
+  const ev = [
+    { id: 9, name: 'g:7:1', kind: 'g', members: JSON.stringify(['X']) },
+    { id: 3, name: 'g:s:1:0', kind: 'g', members: JSON.stringify(['X', 'Y']) },
+  ];
+  const by = groupItems(rows, {}, ev);
+  assert.equal(by.get('g:7:1').items.length, 1);
+  assert.equal(by.get('g:s:1:0').items.length, 1);
+});
