@@ -290,7 +290,7 @@ export function planLines(list, lines, merges = []) {
 async function applyLines(env, lines, now) {
   let n = 0;
   try {
-    const rows = (await env.DB.prepare("SELECT id, name, kind, members, state FROM events WHERE gone = 0 AND created > ? ORDER BY id DESC LIMIT 500").bind(now - 6 * 24 * H).all()).results;
+    const rows = (await env.DB.prepare("SELECT id, name, kind, members, state, topic FROM events WHERE gone = 0 AND created > ? ORDER BY id DESC LIMIT 500").bind(now - 6 * 24 * H).all()).results;
     const claimed = new Map();
     // 手动合并、选题会的行优先：先登记它们，主线行只拿还没被拿走的
     const gr = rows.filter((r) => r.kind === 'g');
@@ -300,8 +300,9 @@ async function applyLines(env, lines, now) {
     const apart = (a, b) => splits.some((s) => s.includes(a) && s.includes(b));
     for (const l of lines) {
       const own = (l.row && rows.find((r) => r.id === l.row)) || l.members.map((m) => claimed.get(m)).find((r) => r && String(r.name).startsWith('g:s:'));
-      // 模型说两条主线是同一件事、并到一条里时，可以从别的自动主线行拿成员（手动合并、选题会的行不碰）
-      const free = (m) => !claimed.has(m) || claimed.get(m) === own || (own && l.id && String(claimed.get(m).name).startsWith('g:s:'));
+      // 模型说两条主线是同一件事、并到一条里时，可以从别的自动主线行拿成员（手动合并、选题会的行不碰；用户表过态的主线行也不碰）
+      const loose = (r) => String(r.name).startsWith('g:s:') && (!r.state || r.state === 'new');
+      const free = (m) => !claimed.has(m) || claimed.get(m) === own || (own && l.id && loose(claimed.get(m)));
       let mem = l.members.filter((m) => !marked.has(m) && free(m));
       if (own) mem = [...new Set(safeList(own.members).concat(mem))].filter(free);
       // 用户拆开过的：和已在行里的任何一件拆开过，就不加
@@ -310,10 +311,14 @@ async function applyLines(env, lines, now) {
       if (keep.length < (own ? 1 : 2)) continue;
       if (own) {
         const before = safeList(own.members);
-        if (keep.length === before.length && keep.every((m) => before.includes(m))) continue;
-        if (keep.length < 2) continue;
-        // 主线变大了，标题按模型这次给的更新（只改自动主线行）
-        await env.DB.prepare('UPDATE events SET members = ?, title = COALESCE(?, title), title_en = COALESCE(?, title_en) WHERE id = ?').bind(JSON.stringify(keep.slice(-8)), l.zh || null, l.en || null, own.id).run();
+        const fin = keep.slice(-8);
+        if (fin.length === before.length && fin.every((m) => before.includes(m))) continue;
+        if (fin.length < 2) continue;
+        // 主线变大了，标题按模型这次给的更新；用户表过态或选题会起过标题的行，标题不动
+        const retitle = (!own.state || own.state === 'new') && !own.topic;
+        await env.DB.prepare('UPDATE events SET members = ?, title = COALESCE(?, title), title_en = COALESCE(?, title_en) WHERE id = ?').bind(JSON.stringify(fin), retitle ? l.zh || null : null, retitle ? l.en || null : null, own.id).run();
+        own.members = JSON.stringify(fin);
+        keep.length = 0; keep.push(...fin);
         // 从别的自动主线行拿过来的成员，在原来那行里去掉；剩不到两件的那行收起来
         const moved = new Map();
         for (const m of keep) {
