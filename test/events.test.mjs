@@ -207,3 +207,29 @@ test('mergeStories links developments of one affair into one board row, keeps th
   const r2 = await mergeStories(env, { now: NOW + 700_000 });
   assert.equal(r2.linked, 0);
 });
+
+test('mergeStories extends an open storyline instead of starting a duplicate, and can fold two storylines into one', async () => {
+  claudeReset();
+  _resetAlias();
+  const DB = d1();
+  DB.raw.exec("CREATE TABLE IF NOT EXISTS ev_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, ev INTEGER NOT NULL, name TEXT, act TEXT NOT NULL, note TEXT, snap TEXT)");
+  DB.raw.exec("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'e', members TEXT, title TEXT, title_en TEXT, state TEXT NOT NULL DEFAULT 'new', state_ts INTEGER, note TEXT, seen INTEGER, created INTEGER, topic TEXT, gone INTEGER NOT NULL DEFAULT 0)");
+  const ins = DB.raw.prepare("INSERT INTO items (id, source, title, body, url, ts, seen_at, score, topic, tickers, story, score_by, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', 'f')");
+  [['a', 'A1', 'S1'], ['b', 'A2', 'S2'], ['c', 'A3', 'S3'], ['d', 'A4', 'S4'], ['e', 'A5', 'S5']].forEach(([id, t, st], k) => ins.run(id, 'CNBC', 'Nvidia ' + t, '', 'https://x/' + id, NOW - 3_600_000 + k * 1000, NOW, 8, 'Nvidia|英伟达', 'NVDA', '英伟达' + st));
+  DB.raw.prepare("INSERT INTO events (name, kind, members, title, state, created) VALUES ('g:s:1:0', 'g', ?, '英伟达旧主线一', 'new', ?)").run(JSON.stringify(['英伟达S1', '英伟达S2']), NOW - 1000);
+  DB.raw.prepare("INSERT INTO events (name, kind, members, title, state, created) VALUES ('g:s:2:0', 'g', ?, '英伟达旧主线二', 'new', ?)").run(JSON.stringify(['英伟达S3', '英伟达S4']), NOW - 500);
+  const calls = [];
+  const env = { DB, CLAUDE_CLIENT: claude('{"groups": []}', calls) };
+  const dry = await mergeStories(env, { now: NOW, dry: true });
+  const order = dry.names.map((n) => n.replace(/ \(\d+\)$/, ''));
+  const idx = (p) => order.findIndex((n) => n === p) + 1;
+  assert.match(calls.at(-1).messages[0].content, /Open storylines:\nL1\. 英伟达旧主线二/);
+  // 模型把两条旧主线并成 L1，并加进新的一件
+  env.CLAUDE_CLIENT = claude(JSON.stringify({ groups: [], lines: [{ id: 'L1', n: [idx('英伟达S1'), idx('英伟达S2'), idx('英伟达S5')], zh: '英伟达调查风波', en: 'Nvidia probe' }] }));
+  const r = await mergeStories(env, { now: NOW });
+  assert.equal(r.linked, 1);
+  const live = DB.raw.prepare("SELECT * FROM events WHERE kind = 'g' AND gone = 0").all();
+  assert.equal(live.length, 1);
+  assert.equal(live[0].title, '英伟达调查风波');
+  assert.deepEqual(JSON.parse(live[0].members).sort(), ['英伟达S1', '英伟达S2', '英伟达S3', '英伟达S4', '英伟达S5'].sort());
+});

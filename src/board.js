@@ -353,6 +353,12 @@ export async function boardState(env, { now = Date.now() } = {}) {
         const p = e?.parts.get(s);
         return { name: s, title: titles[s]?.zh || s, title_en: titles[s]?.en || undefined, n: p?.n || 0, last: p?.last || 0 };
       });
+      // 自动主线行里已经没有近期消息的旧进展不列出来（不然一行里一串“0 条”）
+      if (String(name).startsWith('g:s:')) card.parts = card.parts.filter((p) => p.n > 0);
+      if (String(name).startsWith('g:s:') && card.parts.length < 2) {
+        delete card.kind;
+        delete card.parts;
+      }
     }
     if (name.startsWith('i:') && e) card.ids = [e.items[0].id];
     // AI 挑中 / 今天推荐写：只在选题会开完后的一段时间内有效（默认 24 小时），过期后标签和排名加分一起消失；用户自己的标记不受影响

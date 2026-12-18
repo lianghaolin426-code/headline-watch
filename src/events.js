@@ -42,11 +42,12 @@ When unsure, keep them apart.
 
 Put an action and ALL of its responses in ONE group, not several: if a tariff plan drew protests from four countries, that is one group of five or more lines, not pairs. Before answering, check each group: could one newspaper article with one headline cover every line in it? If not, split it or drop the odd line.
 
-Second job, storylines. Some separate events are developments of one running affair that an editor follows as one storyline (the four Nvidia events above; a court case and the later ruling in it; a takeover bid, the target's rejection and a raised bid). List each such set under "lines" with a short storyline title ("zh" at most 16 characters, "en" at most 9 words) naming the affair, not one development. Only events that are clearly part of the same affair, with the same company, person or deal at its centre; never events that merely share a theme (two different AI chip deals), a sector or a country. Use numbers of named lines only (not "(no event)"), at least two per storyline, every number in at most one storyline. When unsure, leave it out.
+Second job, storylines. Some separate events are developments of one running affair that an editor follows as one storyline (the four Nvidia events above; a court case and the later ruling in it; a takeover bid, the target's rejection and a raised bid). List each such set under "lines" with a short storyline title ("zh" at most 16 characters, "en" at most 9 words) naming the affair, not one development. Only events that are clearly part of the same affair, with the same company, person or deal at its centre; never a whole war, conflict or economy (strikes, tanker attacks, talks and threats in a war are separate events, and so are a central bank's decision and unrelated data), and never events that merely share a theme (two different AI chip deals), a sector or a country. Use numbers of named lines only (not "(no event)"), at least two per storyline, every number in at most one storyline. When unsure, leave it out.
+The user message may end with "Open storylines": rows already on the board (L1, L2 …) with the numbers of their events in this list. To add events to one of them, give its id as "id" ("id": "L1") with the new numbers, and a storyline title that fits all of its events now. Never start a new storyline for an affair that already has one; if two open storylines are the same affair, put both ids' events under one id.
 
 Third job, display titles. Lines whose number is followed by * need a display title (new events, or events whose old title went stale). For each of them write a short display title an editor can scan in a list: "zh" in Simplified Chinese, at most 16 characters, a complete phrase that says who did what (never cut off mid-word, no trailing punctuation); "en" in English, at most 9 words, headline style. Base them on the name and the sample headline only; add no facts. Name the event, not one moment of its price: no trading-session words (盘前, 盘后, 盘中, premarket, after-hours) and no exact percentages or prices; when the sample gives the cause of a price move, put the cause in ("Cerebras联手英伟达股价大涨" / "Cerebras soars on Nvidia inference deal", not "Cerebras盘前大涨15%").
 
-Reply with JSON only: {"groups": [[numbers of one event], ...], "lines": [{"n": [numbers], "zh": "storyline title", "en": "storyline title"}], "titles": [[number, "zh title", "English title"], ...]}. "lines": [] when there are none. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
+Reply with JSON only: {"groups": [[numbers of one event], ...], "lines": [{"id": "L1 or omit", "n": [numbers], "zh": "storyline title", "en": "storyline title"}], "titles": [[number, "zh title", "English title"], ...]}. "lines": [] when there are none. In "groups" list only groups of two or more lines; every number at most once; "groups": [] when nothing should merge. In "titles" give one entry per * line.`;
 
 /** 标题里带着某个交易时段或具体涨跌幅，说的是一时的行情而不是这件事 */
 export const snapTitle = (t) => /夜盘|盘前|盘后|盘中|\d+(\.\d+)?%|pre-?market|after-?hours|overnight (trading|session)/i.test(String(t || ''));
@@ -166,9 +167,10 @@ export function parseLines(text, list) {
       const k = Number(x) - 1;
       if (Number.isInteger(k) && k >= 0 && k < list.length && !list[k].item && !used.has(k)) idx.push(k);
     }
-    if (idx.length < 2) continue;
+    const id = /^L\d{1,3}$/i.test(String(l?.id || '').trim()) ? String(l.id).trim().toUpperCase() : '';
+    if (idx.length < (id ? 1 : 2)) continue;
     idx.forEach((k) => used.add(k));
-    out.push({ idx, zh: tidy(l.zh, 22), en: tidy(l.en, 90) });
+    out.push({ idx, id, zh: tidy(l.zh, 22), en: tidy(l.en, 90) });
   }
   return out;
 }
@@ -272,10 +274,10 @@ export function planLines(list, lines, merges = []) {
   for (const l of lines) {
     const names = [...new Set(l.idx.map((k) => to.get(list[k].name) || list[k].name))];
     const items = names.map((n) => byName.get(n)).filter(Boolean);
-    if (items.length < 2) continue;
+    if (items.length < (l.id ? 1 : 2)) continue;
     const big = items.slice().sort((a, b) => b.n - a.n || b.max - a.max)[0];
     const ok = items.filter((s) => s === big || s.tickers.some((t) => big.tickers.includes(t)) || plausible(big, s, common));
-    if (ok.length >= 2) out.push({ members: ok.map((s) => s.name), zh: l.zh, en: l.en });
+    if (ok.length >= (l.id ? 1 : 2)) out.push({ id: l.id || '', members: ok.map((s) => s.name), zh: l.zh, en: l.en });
   }
   return out;
 }
@@ -297,17 +299,33 @@ async function applyLines(env, lines, now) {
     const splits = (await env.DB.prepare("SELECT note FROM ev_log WHERE act = 'split' AND ts > ? LIMIT 200").bind(now - 7 * 24 * H).all()).results.map((x) => safeList(x.note));
     const apart = (a, b) => splits.some((s) => s.includes(a) && s.includes(b));
     for (const l of lines) {
-      const own = l.members.map((m) => claimed.get(m)).find((r) => r && String(r.name).startsWith('g:s:'));
-      let mem = l.members.filter((m) => !marked.has(m) && (!claimed.has(m) || claimed.get(m) === own));
-      if (own) mem = [...new Set(safeList(own.members).concat(mem))].filter((m) => !claimed.has(m) || claimed.get(m) === own);
+      const own = (l.row && rows.find((r) => r.id === l.row)) || l.members.map((m) => claimed.get(m)).find((r) => r && String(r.name).startsWith('g:s:'));
+      // 模型说两条主线是同一件事、并到一条里时，可以从别的自动主线行拿成员（手动合并、选题会的行不碰）
+      const free = (m) => !claimed.has(m) || claimed.get(m) === own || (own && l.id && String(claimed.get(m).name).startsWith('g:s:'));
+      let mem = l.members.filter((m) => !marked.has(m) && free(m));
+      if (own) mem = [...new Set(safeList(own.members).concat(mem))].filter(free);
       // 用户拆开过的：和已在行里的任何一件拆开过，就不加
       const keep = [];
       for (const m of mem) if (!keep.some((k) => apart(k, m))) keep.push(m);
-      if (keep.length < 2) continue;
+      if (keep.length < (own ? 1 : 2)) continue;
       if (own) {
         const before = safeList(own.members);
         if (keep.length === before.length && keep.every((m) => before.includes(m))) continue;
-        await env.DB.prepare('UPDATE events SET members = ? WHERE id = ?').bind(JSON.stringify(keep.slice(0, 8)), own.id).run();
+        if (keep.length < 2) continue;
+        // 主线变大了，标题按模型这次给的更新（只改自动主线行）
+        await env.DB.prepare('UPDATE events SET members = ?, title = COALESCE(?, title), title_en = COALESCE(?, title_en) WHERE id = ?').bind(JSON.stringify(keep.slice(-8)), l.zh || null, l.en || null, own.id).run();
+        // 从别的自动主线行拿过来的成员，在原来那行里去掉；剩不到两件的那行收起来
+        const moved = new Map();
+        for (const m of keep) {
+          const r = claimed.get(m);
+          if (r && r !== own && r.id && String(r.name).startsWith('g:s:')) moved.set(r.id, r);
+        }
+        for (const r of moved.values()) {
+          const rest = safeList(r.members).filter((m) => !keep.includes(m));
+          if (rest.length >= 2) await env.DB.prepare('UPDATE events SET members = ? WHERE id = ?').bind(JSON.stringify(rest), r.id).run();
+          else await env.DB.prepare('UPDATE events SET gone = 1 WHERE id = ?').bind(r.id).run();
+          r.members = JSON.stringify(rest);
+        }
       } else {
         const name = 'g:s:' + now + ':' + n;
         await env.DB.prepare("INSERT INTO events (name, kind, members, title, title_en, state, created) VALUES (?, 'g', ?, ?, ?, 'new', ?)").bind(name, JSON.stringify(keep.slice(0, 8)), l.zh || null, l.en || null, now).run();
@@ -317,6 +335,16 @@ async function applyLines(env, lines, now) {
     }
   } catch {}
   return n;
+}
+/** 事件榜上现有的自动主线行，带上它们的成员在这次清单里的编号 */
+async function openLines(env, list, now) {
+  try {
+    const rows = (await env.DB.prepare("SELECT id, title, members FROM events WHERE gone = 0 AND kind = 'g' AND name LIKE 'g:s:%' AND created > ? ORDER BY id DESC LIMIT 20").bind(now - 6 * 24 * H).all()).results;
+    const at = new Map(list.map((s, i) => [s.name, i + 1]));
+    return rows.map((r, k) => ({ id: 'L' + (k + 1), row: r.id, title: r.title, nums: safeList(r.members).map((m) => at.get(m)).filter(Boolean) })).filter((o) => o.nums.length);
+  } catch {
+    return [];
+  }
 }
 const safeList = (s) => {
   try {
@@ -372,12 +400,14 @@ export async function mergeStories(env, { now = Date.now(), dry = false, force =
   const looseDue = loose.length >= 5 || (loose.length > 0 && now - Math.min(...loose.map((s) => s.first)) > 30 * 60_000);
   if (named.length < 2 || (!fresh.length && !need && !looseDue && !force)) return { ok: true, list: list.length, fresh: 0, merges: [], moved: 0 };
   if (!claudeUp(env)) return { ok: false, error: 'claude_down', list: list.length, fresh: fresh.length };
-  const res = await claudeText(env, { system: MERGE_SYSTEM, user: listText(list, untitled), maxTokens: 14000, kind: 'merge', think: true, effort: 'medium', timeout: 60_000 });
+  const open = c.lines ? await openLines(env, list, now) : [];
+  const openText = open.length ? '\n\nOpen storylines:\n' + open.map((o) => `${o.id}. ${o.title || '-'} = ${o.nums.join(', ') || '(none in this list)'}`).join('\n') : '';
+  const res = await claudeText(env, { system: MERGE_SYSTEM, user: listText(list, untitled) + openText, maxTokens: 14000, kind: 'merge', think: true, effort: 'medium', timeout: 60_000 });
   const groups = res && parseGroups(res.text, list.length);
   if (!groups) return { ok: false, error: 'no_answer', list: list.length, fresh: fresh.length };
   const merges = planMerges(list, groups);
   const got = parseTitles(res.text, list);
-  const lines = c.lines ? planLines(list, parseLines(res.text, list), merges) : [];
+  const lines = c.lines ? planLines(list, parseLines(res.text, list), merges).map((l) => ({ ...l, row: open.find((o) => o.id === l.id)?.row || null })) : [];
   if (dry) return { ok: true, dry: true, list: list.length, fresh: fresh.length, loose: loose.length, merges, lines, titles: got, names: list.map((s) => `${s.name} (${s.n})`) };
   for (const k of Object.keys(got)) if (!k.startsWith('~')) titles[k] = { ...got[k], at: now };
   // 这次问了但没给标题的，记一笔，免得每一轮都为它再问一次
